@@ -38,7 +38,7 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Removed
 
-- **The Go implementation and its `go install` path.** Build from a clone with `make install`.
+- **The Go implementation and its `go install` path.** Its sources and history up to v0.6.1 are kept in the archived [`dotsync-go`](https://github.com/dsaenztagarro/dotsync-go) repository. Build from a clone with `make install`.
 
 ## [0.6.1] - 2026-08-27
 

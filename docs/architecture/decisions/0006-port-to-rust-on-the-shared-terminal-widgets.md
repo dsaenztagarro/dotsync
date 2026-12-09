@@ -40,6 +40,7 @@ Reimplement dotsync in **Rust**, in this repository, as one crate.
 - **Glyphs:** the plain-character set is the default; `[ui] glyphs = "nerd"` opts into the design system's Nerd Fonts icons. Nothing detects a font.
 - **The classic line renderer keeps its own fixed colours.** Its output is a contract scripts compare, so tokens never reach it.
 - **CLI:** clap, with the same commands and flags, the deprecated no-ops included.
+- **The Go implementation moves out.** Its sources and history are kept in the archived `dotsync-go` repository, as the Ruby gem's are in `dotsync-ruby`.
 - **Parity:** the Go binary of v0.6.1 becomes the oracle. `script/parity.sh` compares the plain output and the files written, scenario by scenario.
 
 ## Alternatives considered

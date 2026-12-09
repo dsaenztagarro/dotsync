@@ -18,7 +18,7 @@ This project runs on the [agent-sdlc](https://github.com/dsaenztagarro/agent-sdl
 
 `dotsync` is a single, self-contained **Rust** binary that synchronizes dotfiles between a machine and a mirror repository, in either direction, with a full-screen cockpit that shows each file's content diff and applies any file alone, a two-way drift read, backups, filtering, hooks, and a live-watch daemon. See the [README](README.md).
 
-It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)), a Go binary up to v0.6.1, and this one. **The plain line output and what a run writes are a contract with those earlier versions**: a change to either is checked against an older binary with the parity harness. Where this version departs on purpose, a decision record says so. The rationale and alternatives are in the ADRs under `docs/architecture/decisions/`.
+It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)), a Go binary up to v0.6.1 (archived at [`dsaenztagarro/dotsync-go`](https://github.com/dsaenztagarro/dotsync-go)), and this one. **The plain line output and what a run writes are a contract with those earlier versions**: a change to either is checked against an older binary with the parity harness. Where this version departs on purpose, a decision record says so. The rationale and alternatives are in the ADRs under `docs/architecture/decisions/`.
 
 ## Tech Stack
 

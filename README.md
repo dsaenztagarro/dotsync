@@ -7,7 +7,7 @@
 
 `dotsync` is a single, self-contained **Rust** binary for synchronizing dotfiles between a machine and a mirror repository, in either direction. At a terminal it opens a full-screen cockpit: where the two sides disagree and which way each file leans, the content diff of the file under the cursor, and one key to send any file either way. Piped or scripted, it prints the same plain lines it always has.
 
-It continues the line of the original Ruby gem ([`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)) and of the Go binary up to v0.6.1: the same configuration, the same plain output, the same files written.
+It continues the line of the original Ruby gem ([`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)) and of the Go binary up to v0.6.1 (archived at [`dsaenztagarro/dotsync-go`](https://github.com/dsaenztagarro/dotsync-go)): the same configuration, the same plain output, the same files written.
 
 **Key Features:**
 
