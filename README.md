@@ -2,18 +2,21 @@
 
 [![CI](https://github.com/dsaenztagarro/dotsync/actions/workflows/ci.yml/badge.svg)](https://github.com/dsaenztagarro/dotsync/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Go Version](https://img.shields.io/badge/go-%3E%3D%201.25-blue)](https://go.dev/)
 
 > Manage dotfiles like a boss — keep your dotfiles in sync across machines from a single TOML file.
 
-`dotsync` is a single, self-contained **Go** binary for synchronizing dotfiles between a machine and a mirror/repository, in either direction, with diff preview, backups, filtering, hooks, and a live-watch daemon. It has no runtime prerequisites — download the binary and run it on a fresh machine.
+`dotsync` is a single, self-contained **Rust** binary for synchronizing dotfiles between a machine and a mirror repository, in either direction. At a terminal it opens a full-screen cockpit: where the two sides disagree and which way each file leans, the content diff of the file under the cursor, and one key to send any file either way. Piped or scripted, it prints the same plain lines it always has.
 
-This is the **Go rewrite** of dotsync. The original Ruby gem lives at [`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby) and remains installable via `gem install dotsync` during the transition. Behavioral parity with the Ruby original is the governing constraint of the migration; the rationale and phased plan are recorded in [`docs/architecture/decisions`](docs/architecture/decisions) ([ADR-0002](docs/architecture/decisions/0002-rewrite-in-go-as-a-single-binary.md)).
+It continues the line of the original Ruby gem ([`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)) and of the Go binary up to v0.6.1: the same configuration, the same plain output, the same files written.
 
 **Key Features:**
 
 - **Bidirectional Sync Mappings**: Define once, sync both ways — eliminates config duplication with `[[sync.mappings]]` syntax.
 - **XDG Shorthand DSL**: Concise `[[sync.home]]`, `[[sync.xdg_config]]`, `[[sync.xdg_data]]`, `[[sync.xdg_cache]]`, `[[sync.xdg_bin]]` syntax for common directory patterns.
+- **Drift at a glance**: `dotsync status` reads every two-way mapping in both directions and says which files to push, which to pull, and which changed on both sides — the screen to open after switching machines.
+- **Per-file content diff**: the cockpit shows what would change inside the file under the cursor; `--diff-content` prints the same as unified diffs.
+- **Sync any file alone, either way**: tick rows and apply them from the cockpit, or narrow a run with `dotsync push <path>` / `dotsync pull <path>`.
+- **Mirror repository awareness**: a mirror that is behind its git upstream, or holds uncommitted files, is called out before you sync against it.
 - **Preview Mode**: See what changes would be made before applying them (dry-run by default).
 - **Smart Filtering**: Use `force`, `only`, and `ignore` options — including glob patterns — to precisely control what gets synced.
 - **Automatic Backups**: Pull operations create timestamped backups for easy recovery.
@@ -21,12 +24,13 @@ This is the **Go rewrite** of dotsync. The original Ruby gem lives at [`dsaenzta
 - **Config Includes**: Compose configs from a shared base + machine-specific overlays with `include`.
 - **Config Source**: Point local config to your dotfiles repo with `source` — changes are visible immediately without syncing, and dotsync warns when a mapping would sync the configuration instead.
 - **Post-Sync Hooks**: Run commands automatically after files change (e.g. codesigning, chmod, service reload).
-- **Interactive Screen**: On a terminal, `status` and the preview commands open a full-screen cockpit — aligned mappings, filtering, per-row detail, and a legend — that reflows to any window size, and falls back to plain line output whenever the output is piped, quiet, or unattended.
+- **Interactive Screen**: On a terminal, `status` and the preview commands open a full-screen cockpit, drawn with the widgets and tokens of the shared terminal design system, that reflows to any window size and falls back to plain line output in pipes, CI, and scripts.
 - **Quiet by Default**: Minimal output by default — legends, mappings tables, and env vars are opt-in via `-v` or `--show-*` flags.
 - **Invalid Paths Surface**: Broken mappings are reported in a dedicated, always-visible section with a clear reason and fix hint.
 - **Auto-Create Destinations**: Missing destination directories can be created with `--create-dest`, or interactively per-mapping during `--apply`.
 - **Customizable Output**: Override diff colors and status icons to match your terminal and preferences.
-- **Zero Runtime Prerequisites**: A single static binary — no interpreter, no gems, nothing to install on the target machine.
+- **Self-contained configuration**: `[vars]` defines the mirror's location in the config itself, and a misspelled key or an unset variable is reported, never silently ignored.
+- **Zero Runtime Prerequisites**: A single binary — no interpreter, no gems, nothing to install on the target machine.
 
 ## Table of Contents
 
@@ -39,6 +43,7 @@ This is the **Go rewrite** of dotsync. The original Ruby gem lives at [`dsaenzta
   - [Commands](#commands)
   - [Command Options](#command-options)
   - [Interactive Screen](#interactive-screen)
+  - [Switching machines](#switching-machines)
   - [Examples](#examples)
   - [Configuration](#configuration)
     - [Bidirectional Sync Mappings (Recommended)](#bidirectional-sync-mappings-recommended)
@@ -67,59 +72,36 @@ This is the **Go rewrite** of dotsync. The original Ruby gem lives at [`dsaenzta
 
 ## Status
 
-Under active migration from the Ruby implementation. The engine (path matching, directory diffing, file transfer), the configuration pipeline (`include`/`source`/deep-merge), and the `push`/`pull`/`diff`/`status`/`watch`/`setup` commands are ported and verified against the Ruby version by a differential parity harness. On top of that parity surface, `status` and the preview commands now render an [interactive screen](#interactive-screen) when you run them at a terminal.
+The engine (path matching, directory diffing, file transfer), the configuration pipeline, and every command are in place, and the plain output and the files a run writes are checked against the Go binary of v0.6.1 with a differential harness (`make parity`).
 
-Deliberately **not yet ported** (tracked for later phases):
+Not there yet:
 
-- **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented in the Go binary.
-- **Prebuilt binaries & installers** — GoReleaser archives, a Homebrew tap, and a `curl | sh` installer are planned; for now, build from source (see [Installation](#installation)).
-- **`--diff-content`** — the flag is accepted for forward compatibility but does not yet render unified content diffs.
-- **Applying from the interactive screen** — the cockpit is read-only by design; `--apply` runs the classic prompt-driven path (see [ADR 0003](docs/architecture/decisions/0003-interactive-tui-as-an-additive-tty-only-layer.md)).
-- **An interactive surface for `watch`** — the live-sync daemon still streams classic lines.
+- **Prebuilt binaries & installers** — a Homebrew tap and archives are planned; for now, build from source (see [Installation](#installation)).
+- **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented.
+- **An interactive surface for `watch`** — the live-sync daemon streams plain lines.
 
 ## Requirements
 
-- **Runtime:** none. The shipped binary is self-contained.
-- **To build from source:** Go 1.25+.
+- **Runtime:** none beyond `git`, which the drift read uses when your mirror is a git repository.
+- **To build from source:** a Rust toolchain (edition 2024), and SSH access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) widget crate it builds with.
 
 ## Installation
 
-Prebuilt binaries are not published yet, so install from source.
-
-**With `go install`** (drops a `dotsync` binary into `$(go env GOPATH)/bin`):
-
-```sh
-go install github.com/dsaenztagarro/dotsync/cmd/dotsync@latest
-```
-
-**From a clone:**
+Prebuilt binaries are not published yet, so install from a clone:
 
 ```sh
 git clone https://github.com/dsaenztagarro/dotsync.git
 cd dotsync
-make build            # ./dotsync, with the release version stamped in
-./dotsync --version
+make install          # builds the release binary into $XDG_BIN_HOME (or ~/.local/bin)
+dotsync --version
 ```
 
-`make install` builds the same binary straight into `$XDG_BIN_HOME` (or `~/.local/bin` if that is unset); override the destination with `make install PREFIX=/usr/local/bin`.
+Override the destination with `make install PREFIX=/usr/local/bin`.
 
-### Trying it alongside the Ruby version
-
-The Go binary reads the **same** configuration the Ruby gem does — `$DOTSYNC_CONFIG`, else `~/.config/dotsync.toml` — so it is a drop-in against your existing setup, and both tools default to a safe dry-run preview. To A/B test without disturbing your installed `dotsync`, run the Go build under a distinct name:
-
-```sh
-# From your clone, expose the build under a non-conflicting name on PATH:
-ln -sf "$PWD/dotsync" ~/.local/bin/dotsync-go
-
-dotsync-go status         # config + mappings, no diff
-dotsync-go push           # dry-run preview, local -> mirror   (vs. `dotsync push`)
-dotsync-go pull           # dry-run preview, mirror -> local
-```
-
-Nothing is written until you pass `--apply`. When you are ready to switch over, either put the Go binary earlier on your `PATH` than the Ruby one, or add `alias dotsync="$HOME/.local/bin/dotsync-go"` to your shell profile (`command dotsync` still reaches the Ruby gem for comparison).
+It reads the **same** configuration earlier versions do — `$DOTSYNC_CONFIG`, else `~/.config/dotsync.toml` — and every command previews by default, so trying it against an existing setup writes nothing until you pass `--apply` or confirm an apply in the cockpit.
 
 > [!NOTE]
-> The Go binary is **quiet by default** (only differences and invalid paths). The published Ruby gem prints the verbose sections by default. For an apples-to-apples comparison of output, add `-v` to the Go command.
+> Three things are stricter than in earlier versions, on purpose: a misspelled configuration key is an error, a mapping whose path names an unset variable is skipped as invalid, and an unset XDG base directory takes its default (`~/.config`, …) instead of expanding to nothing. See [ADR 0009](docs/architecture/decisions/0009-a-configuration-is-self-contained-and-strict.md).
 
 ## Quick Start
 
@@ -184,15 +166,35 @@ Nothing is written until you pass `--apply`. When you are ready to switch over, 
   dotsync init
   ```
 
-- **status** — Show the resolved configuration and mappings without diffing or touching the filesystem. On a terminal this opens the [interactive screen](#interactive-screen).
+- **status** — Where machine and mirror disagree, the mappings, and the configuration. On a terminal this opens the [interactive screen](#interactive-screen) on its **Drift** view; piped, it prints the resolved configuration and mappings.
   ```sh
   dotsync status
+  dotsync status --fetch      # ask the mirror's git remote first
   ```
 
-- **diff** — Preview local -> mirror changes (a convenient alias for `push` in preview mode). On a terminal this opens the [interactive screen](#interactive-screen) on its **Changes** tab.
+- **diff** — Preview local -> mirror changes (a convenient alias for `push` in preview mode). On a terminal this opens the [interactive screen](#interactive-screen) on its **Changes** view.
   ```sh
   dotsync diff
+  dotsync diff --diff-content   # unified diffs of the modified files
   ```
+
+- **drift** — The headless twin of the Drift view: one line a file the two sides disagree on, then one line a mirror repository. See [Switching machines](#switching-machines).
+  ```sh
+  dotsync drift [--json] [--fetch]
+  ```
+
+- **palette** — Print the colour decisions the screen is drawn with, at the depth this terminal gets.
+  ```sh
+  dotsync palette [--json]
+  ```
+
+`push`, `pull` and `diff` take **paths** that narrow the run to those files or folders, on either side, by absolute path, by the tail of a path, or by a glob:
+
+```sh
+dotsync pull nvim/init.lua --apply      # pull one file
+dotsync push ~/.config/zsh --apply      # push one folder
+dotsync diff '*.lua'                    # preview only the Lua files
+```
 
 ### Command Options
 
@@ -218,6 +220,8 @@ Nothing is written until you pass `--apply`. When you are ready to switch over, 
 - `--only-config` — Show only the config/options and mappings (no differences).
 - `--only-mappings` — Show only the mappings table.
 - `--only-diff` — Show only the differences section (this is the default view).
+- `--diff-content` — Print a unified content diff of each modified file after the differences.
+- `--fetch` — Ask the mirror's git remote what it has before reading, so "behind" is true as of now.
 - `--no-tui` — Print classic line output instead of the [interactive screen](#interactive-screen).
 
 **General:**
@@ -231,58 +235,92 @@ Nothing is written until you pass `--apply`. When you are ready to switch over, 
 
 ### Interactive Screen
 
-On an interactive terminal, `status`, `diff`, `push`, and `pull` (in preview mode) open a full-screen cockpit instead of printing lines: mappings in aligned columns, one column per flag, counts in the header, and a detail pane for whatever is selected.
+On an interactive terminal, `status`, `diff`, `push`, and `pull` (in preview mode) open a full-screen cockpit instead of printing lines.
 
 ```
-dotsync status · PUSH · ~/.config/dotsync.toml
-27 mappings · 26 valid · 1 invalid
-────────────────────────────────────────────────────────────────────────────────
- Mappings │ Config
-  FLAGS   SCOPE         PATH                        DESTINATION
-▸ !   x   config        nvim
-    >     home          .ssh
-          config        mysql/my.cnf              → mysql/my@9.5.cnf
-        ? config        cabal/config
-          abs → config  /opt/homebrew/var/pg.conf → postgresql/pg.conf
-  row 1 of 27
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ src    /home/you/.config/nvim                                                │
-│ dest   /home/you/dotfiles/xdg_config_home/nvim                               │
-│ force  the destination is overwritten from the source                        │
-│ ignore lazy-lock.json                                                        │
-╰──────────────────────────────────────────────────────────────────────────────╯
-j/k move · / filter · l legend · d detail · tab switch · q quit
+dotsync  ›  status    ~/Code/dotfiles/dotsync/dotsync.mbp.toml          1 push 2 pull 1 conflict
+┏ drift · 4 · DRIFT · mappings · config ━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ pull would change · +1 -0 ────────────┐
+┃! dotfiles is 2 commits behind origin/main: git pull there before…┃│leans   pull — changed in the mirror …  │
+┃  [ ] conflict $XDG_CONFIG_HOME/zsh/.zshrc                        ┃│machine ~/.config/nvim/init.lua         │
+┃  [ ] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                   ┃│mirror  ~/Code/dotfiles/…/nvim/init.lua │
+┃▌ [ ] pull     $XDG_CONFIG_HOME/nvim/init.lua                     ┃│                                        │
+┃  [ ] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh               ┃│@@ -1 +1,2 @@                           │
+┃                                                                  ┃│ set number                             │
+┃                                                                  ┃│+set relativenumber                     │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
+ j/k  move  ·   a  sync  ·   p  push  ·   l  pull  ·   enter  diff  ·   ?  keys
 ```
 
-Mappings are shown **by scope**: the `$VAR` root both sides live under becomes a column (`config` is `$XDG_CONFIG_HOME` ↔ `$XDG_CONFIG_HOME_MIRROR`), the paths beneath it are what you read, and a destination appears only when it is not the source path again. A row whose two sides live under *different* roots says so (`abs → config`), and a config with no variable roots keeps the full paths. Filtering still matches the full written and resolved paths, so `MIRROR` finds rows that no longer print it.
+**The frame** is one header row, a body of bordered panels and one footer row. The header names the command and the configuration file, and carries counts that stand on every view: the changes by kind, or how many files lean each way, and how many mappings are invalid.
 
-The frame **reflows to your terminal**: columns are sized to the paths they hold (never to the viewport, so the arrow stays next to its source on a 32" screen), the detail pane moves beside the list when there is room for it and stacks underneath when there is not, and on a narrow terminal each row folds onto two lines rather than truncating both paths to nothing. Short terminals drop decoration before content.
+**The views** are named after the panel's title, the one shown in capitals:
 
-`status` opens on **Mappings** (tabs: Mappings, Config). `diff`, `push`, and `pull` open on **Changes** — every pending addition, modification, and removal, grouped and colored like the classic output, with the owning mapping in the detail pane.
+- `status` has **Drift**, **Mappings** and **Config**. Drift lists every file the two sides of a two-way mapping disagree on, with the direction it leans and why.
+- `diff`, `push` and `pull` have **Changes**, **Mappings** and **Config**. Changes lists every pending addition, modification and removal of that run, and on a pull the orphans an `only` filter left behind.
+- **Mappings** shows each mapping **by scope**: the `$VAR` root both sides live under becomes a column (`config` is `$XDG_CONFIG_HOME` ↔ `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the source path again. Each flag has its own column.
+- **Config** lists the resolved options, every variable the mappings name with the value it resolves to and where that value comes from, the mirror's git repositories, and the hooks a run would fire.
+
+**The pane** follows the cursor: what is known about the row and, for a file, the unified diff of what would change. It sits beside the list on a wide terminal and below it on a tall one; `enter` gives it the whole screen, scrollable.
+
+**Applying.** Tick rows with `space`, then `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row. A confirmation states how many files go which way, and only `y` proceeds. A pull backs up each file it overwrites first, and a mapping's hooks run for the files of it that changed.
+
+- In **Changes**, `r` sends a row *against* the run's direction: on a push it keeps the mirror's version of a file instead.
+- In **Drift**, `a` sends each row the way it leans and leaves a `conflict` or `differs` row alone; `p` and `l` send the row as a push or a pull, whichever way it leans.
 
 **Keys**
 
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | move the cursor |
-| `pgdn` / `pgup`, `ctrl+d` / `ctrl+u` | page |
-| `g` / `G`, `home` / `end` | first / last row |
-| `tab` / `shift+tab` | next / previous tab |
-| `/` | filter rows; `esc` clears and closes |
-| `l` or `?` | toggle the legend |
-| `d` or `enter` | toggle the detail pane |
-| `q`, `esc`, `ctrl+c` | quit (a one-line summary is printed on exit) |
+| `gg` / `G`, `home` / `end` | first / last row |
+| `tab` / `shift+tab`, `1`–`4` | next / previous view, or a view by its place |
+| `/` | filter the view; `enter` keeps the query, `esc` clears it |
+| `enter` or `d` | the row's detail and content diff, full screen; `esc` returns |
+| `v` | show or hide the pane |
+| `space` | tick the row for the next apply |
+| `a` / `A` | apply the ticked rows (or the cursor's) / every row |
+| `r` | Changes: apply against the run's direction |
+| `p` / `l` | Drift: push / pull the row |
+| `R` / `f` | read again / fetch the mirror's remote, then read again |
+| `?` | the key list and the legend of marks |
+| `q`, `ctrl+c` | quit (a one-line summary is printed on exit) |
 
-The screen is **read-only** — it never writes to disk. When there are changes to apply, re-run with `--apply`, which always uses the classic prompt-driven output.
-
-**When it does *not* open** (classic line output is used instead, unchanged):
+**When it does *not* open** (plain line output is used instead, unchanged):
 
 - stdout or stdin is not a terminal — a pipe, a redirect, a subshell capture;
 - `--apply`, `--quiet`, or `--yes` was passed;
 - `--no-tui` or `DOTSYNC_NO_TUI=1`;
 - `CI` is set, or `TERM` is unset or `dumb`.
 
-Your `[icons]` and `[colors]` overrides apply to this screen too — see [Customizing Icons](#customizing-icons) and [Customizing Colors](#customizing-colors).
+**Colour and glyphs** come from the shared terminal design system's token set. Colour is drawn in truecolor or 256 colours as the terminal claims, and not at all when `NO_COLOR` is set. The marks are plain characters by default; `[ui] glyphs = "nerd"` switches to Nerd Fonts icons. Your `[icons]` and `[colors]` overrides apply on top — see [Customizing Icons](#customizing-icons) and [Customizing Colors](#customizing-colors).
+
+### Switching machines
+
+After working on another machine, `dotsync status` answers the question a push or a pull preview cannot: which side is ahead, file by file.
+
+| A row says | Because | What `a` does |
+| --- | --- | --- |
+| `push` | the file changed on this machine since dotsync last synced it, or only this machine has it | sends it to the mirror |
+| `pull` | it changed in the mirror since the last sync, only the mirror has it, or this machine's copy equals an earlier commit of the mirror's | brings it onto this machine |
+| `conflict` | it changed on both sides since the last sync | nothing — read the diff, then `p` or `l` |
+| `differs` | the two copies differ and nothing says which side moved | nothing — read the diff, then `p` or `l` |
+
+dotsync knows which side moved because it records the content each file had when it last synced it (under `$XDG_STATE_HOME/dotsync/`). On a machine with no such record yet, it asks the mirror's git history instead.
+
+When the mirror is a git repository, a line above the rows says what to do to the repository first:
+
+- *behind its upstream* — `git pull` there before a `dotsync pull`, or you install stale files (pass `--fetch`, or press `f`, to check against the remote as of now);
+- *uncommitted files*, or *ahead of its upstream* — commit and push, or the other machines never see what you pushed with dotsync.
+
+The same read is scriptable:
+
+```sh
+dotsync drift            # <lean> <held-by> <machine path> <mirror path> <reason>
+dotsync drift --json
+dotsync drift --fetch && echo "nothing to sync"
+```
+
+`drift` exits `0` when the two sides agree, `3` when they differ and every difference leans one way, and `4` when at least one needs a person to pick a direction.
 
 ### Examples
 
@@ -589,6 +627,12 @@ force = true
 - Chained includes (an included file that itself has `include`) are not supported.
 - The `include` key is consumed and does not appear in the merged config.
 
+`include` also takes a list; the files merge in the order written, then the including file on top:
+
+```toml
+include = ["dotsync.base.toml", "dotsync.work.toml"]
+```
+
 #### Config Source
 
 Use `source` to point your local config at the authoritative copy in your dotfiles repository. Instead of syncing the config file back and forth, dotsync reads it directly from the repo, so changes take effect immediately — no pull needed.
@@ -629,13 +673,39 @@ dotfiles/xdg_config_home/dotsync/
   dotsync.mac_mini.toml        # include + mac-mini-only mappings
 ```
 
+#### Variables (`[vars]`)
+
+Mappings name roots such as `$XDG_CONFIG_HOME_MIRROR`. Define them in the configuration and it no longer depends on a shell profile — a run started by a scheduler, or on a machine not set up yet, still finds the mirror:
+
+```toml
+[vars]
+XDG_CONFIG_HOME_MIRROR = "~/Code/dotfiles/xdg_config"
+HOME_MIRROR            = "~/Code/dotfiles/home"
+```
+
+A value may use `~` and variables the environment already has. **The environment wins**: a variable your shell exports is never replaced by the configuration's value. The five XDG base directories take their standard defaults when unset (`XDG_CONFIG_HOME` is `~/.config`, and so on). A variable nothing defines makes the mappings that name it invalid, with the variable named — never a path silently rooted at `/`.
+
+#### One file, another name in the mirror (`as`)
+
+A shorthand's `as` names its path differently on the mirror side, for a file kept once per machine:
+
+```toml
+[[sync.xdg_config]]
+path = "mise/conf.d/machine.toml"
+as   = "mise/conf.d/laptop.toml"
+```
+
+#### Strict keys
+
+A key dotsync does not know is an error that names it and the keys valid in its place, at the top level, in `[sync]`, and in every mapping. A typo such as `ingore` used to be skipped silently, syncing the files it was meant to exclude.
+
 #### Environment Variables
 
 - `DOTSYNC_CONFIG` — overrides the default config path (`~/.config/dotsync.toml`).
 - `NO_COLOR` — disables ANSI color in output (color is also disabled automatically when stdout is not a TTY).
 - Mirror variables such as `$HOME_MIRROR`, `$XDG_CONFIG_HOME_MIRROR`, etc. — referenced from your mappings and expanded at load time.
 - `DOTSYNC_NO_TUI` — set to any value to disable the [interactive screen](#interactive-screen) everywhere, the same as passing `--no-tui`.
-- `DOTSYNC_NO_CACHE` — accepted as a no-op for compatibility; the Go binary parses TOML directly and keeps no on-disk config cache.
+- `DOTSYNC_NO_CACHE` — accepted as a no-op for compatibility; dotsync parses TOML directly and keeps no on-disk config cache.
 
 ### Safety Features
 
@@ -727,6 +797,13 @@ dotsync handles symbolic links correctly: it preserves symlink targets (absolute
 
 ### Customizing Icons
 
+Pick a whole glyph set first, then override single marks if you want to:
+
+```toml
+[ui]
+glyphs = "nerd"   # "ascii" (default), "unicode" or "nerd" (needs a Nerd Font)
+```
+
 The status glyphs prefixing each mapping and diff line are overridable via an `[icons]` table in your config. The **defaults are plain ASCII** so output is legible on any terminal; override them with Nerd Font glyphs, emoji, or anything else — or set an icon to `""` to hide it.
 
 ```toml
@@ -767,6 +844,7 @@ diff_removals      = 88   # removed/deleted files  (default 88)
 ```
 
 Color is emitted only to a TTY, and is suppressed entirely when `NO_COLOR` is set or output is piped.
+In the cockpit the three change kinds take the design system's colours unless you set these; in plain output the defaults above stand.
 
 ### Pro Tips
 
@@ -908,40 +986,42 @@ dotsync setup --source ~/Code/dotfiles/xdg_config_home/dotsync/dotsync.mbp_perso
 ## Development
 
 ```sh
-make gate        # the full ship gate: gofmt, vet, test, build
-make build       # build ./dotsync with the release version stamped in
+make gate        # the full ship gate: fmt, clippy, test, build
+make build       # build target/release/dotsync
 make install     # build and install into $XDG_BIN_HOME (or ~/.local/bin)
-make parity      # differential harness vs the Ruby oracle (needs the gem on PATH)
+make parity      # differential harness vs an older dotsync (DOTSYNC_ORACLE)
+make design      # vendor the token set from ../dotsync-ds and regenerate the token module
 make help        # list the targets
 ```
 
-The targets are deliberately thin: `go test ./...` and `go vet ./...` are still the right way to run a single check by hand, and there are no aliases for them here.
-What `make` adds is the two things that are quietly easy to get wrong — the `-ldflags` that stamp the release into the binary (a bare `go build` reports the version compiled into `internal/cli`, which is the *previous* release on every commit after a tag), and the fact that `gofmt -l` names unformatted files while still exiting `0`, so a check that looks green can be red.
+The targets are deliberately thin: `cargo test` is still the right way to run a single check by hand.
 
 CI (GitHub Actions) runs `make gate` on Linux and macOS — the same target you run locally, so the gate has one definition and cannot drift.
-Parity-affecting changes are additionally checked by a differential harness that runs the Ruby oracle and the Go binary against a shared fixture corpus and diffs filesystem state, exit codes, and output.
+A change to the plain output or to what a run writes is additionally checked by a differential harness that runs an older dotsync and this checkout against shared fixtures and diffs the output and the files each leaves.
 
 Contributor guidance lives in [`AGENTS.md`](AGENTS.md); architecture decisions and how-it-works explainers live under [`docs/architecture/`](docs/architecture).
 
 ## Architecture
 
-dotsync is layered so the **engine computes data and renders nothing** — the diff engine returns data structures that each consumer (the classic line renderer, and, later, the TUI and the test harness) renders independently.
+dotsync is layered so the **engine computes data and renders nothing** — the plain line renderer, the cockpit, the headless verbs and the tests each draw the same values.
 
 ```
-              +-----------+     +--------+     +----------+
-  config ---> |  model    | --> | engine | --> |  render  | --> stdout
-  (TOML)      | (Mapping) |     | (Diff) |     | (classic |
-              +-----------+     +--------+     |  line)   |
-                                   |           +----------+
-                                   v
-                              transfer (apply)
+              +-----------+     +--------+     +--------+     +-----------------+
+  config ---> |  mapping  | --> | engine | --> |  plan  | --> | run (lines)     | --> stdout
+  (TOML)      |           |     | (Diff) |     | drift  |     | cockpit (TUI)   | --> terminal
+              +-----------+     +--------+     +--------+     | cli verbs       |
+                                                  |           +-----------------+
+                                                  v
+                                   transfer, backups, hooks, sync state
 ```
 
-See [`AGENTS.md`](AGENTS.md#architecture) for the package map and [`docs/architecture/`](docs/architecture) for the decision records and explainers.
+The cockpit is drawn with [`cli-ui`](https://github.com/dsaenztagarro/cli-ui), the ratatui widgets every terminal client of [`cli-ds`](https://github.com/dsaenztagarro/cli-ds) shares, and painted from the token set [`dotsync-ds`](https://github.com/dsaenztagarro/dotsync-ds) generates.
+
+See [`AGENTS.md`](AGENTS.md#architecture) for the module map and [`docs/architecture/`](docs/architecture) for the decision records and explainers.
 
 ## Contributing
 
-Bug reports and pull requests are welcome at <https://github.com/dsaenztagarro/dotsync>. Please run the full gate (`gofmt -l .`, `go vet ./...`, `go test ./...`) before opening a PR; see [`AGENTS.md`](AGENTS.md) for the workflow.
+Bug reports and pull requests are welcome at <https://github.com/dsaenztagarro/dotsync>. Please run the full gate (`make gate`) before opening a PR; see [`AGENTS.md`](AGENTS.md) for the workflow.
 
 ## License
 

@@ -1,11 +1,6 @@
 # Build artifacts
-/dotsync
+/target/
 /dist/
-*.test
-*.out
-
-# Go
-/vendor/
 
 # Local Claude Code settings (copy settings.local.json.example to start)
 .claude/settings.local.json

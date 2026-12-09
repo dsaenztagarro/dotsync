@@ -1,0 +1,555 @@
+//! The command line: which verbs exist, what each flag means, which renderer
+//! a run gets, and the exit code it answers with.
+//!
+//! A preview a person is watching opens the cockpit; anything piped, quiet,
+//! unattended or applied runs as plain lines, unchanged. Every read the
+//! cockpit shows is also a verb with a stable plain line and `--json`.
+
+use std::io::{self, IsTerminal, Write};
+
+use clap::{Args, Parser, Subcommand};
+use serde_json::json;
+
+use crate::cockpit::{self, Session};
+use crate::config::{self, Config, Direction};
+use crate::drift::{self, Lean, Presence};
+use crate::error::{ConfigError, Error};
+use crate::paths::Env;
+use crate::plan::Filter;
+use crate::render::{Colors, Logger};
+use crate::run::{self, Options, Run};
+use crate::state::SyncState;
+use crate::ui::{self, Depth, GlyphSet, Palette, tokens};
+use crate::watch;
+
+/// The run did what was asked.
+pub const EXIT_OK: i32 = 0;
+/// The run could not start or finish.
+pub const EXIT_FAILED: i32 = 1;
+/// `drift`: the two sides differ, and every difference leans one way.
+pub const EXIT_DRIFT: i32 = 3;
+/// `drift`: at least one difference needs a person to pick a direction.
+pub const EXIT_UNDECIDED: i32 = 4;
+
+#[derive(Parser)]
+#[command(
+    name = "dotsync",
+    version,
+    about = "Manage and synchronize your dotfiles across machines"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Sync mirror -> machine (preview by default)
+    Pull(SyncArgs),
+    /// Sync machine -> mirror (preview by default)
+    Push(SyncArgs),
+    /// Preview machine -> mirror changes without applying
+    Diff(SyncArgs),
+    /// Show where machine and mirror disagree, the mappings and the config
+    Status(SyncArgs),
+    /// Print each file machine and mirror disagree on, and which way it leans
+    Drift(DriftArgs),
+    /// Watch sources and sync changes live (Ctrl+C to exit)
+    Watch(SyncArgs),
+    /// Write a starter configuration file
+    #[command(alias = "init")]
+    Setup(SetupArgs),
+    /// Print the colours this terminal is drawn with
+    Palette(PaletteArgs),
+}
+
+#[derive(Args, Default)]
+struct SyncArgs {
+    /// Narrow the run to these files or folders
+    paths: Vec<String>,
+    /// Path to the config file
+    #[arg(short, long)]
+    config: Option<String>,
+    /// Apply changes (default is a dry-run preview)
+    #[arg(short, long)]
+    apply: bool,
+    /// Preview changes without applying (default)
+    #[arg(long)]
+    dry_run: bool,
+    /// Skip the confirmation prompt
+    #[arg(short, long)]
+    yes: bool,
+    /// Suppress the differences section
+    #[arg(short, long)]
+    quiet: bool,
+    /// Show all output sections
+    #[arg(short, long)]
+    verbose: bool,
+    /// Create missing destination directories
+    #[arg(long)]
+    create_dest: bool,
+    /// Run hooks even when nothing changed
+    #[arg(long)]
+    force_hooks: bool,
+    /// Show the mappings and differences legends
+    #[arg(long)]
+    legend: bool,
+    /// Show the mappings table
+    #[arg(long)]
+    show_mappings: bool,
+    /// Show referenced environment variables
+    #[arg(long)]
+    show_env: bool,
+    /// Show the resolved options
+    #[arg(long)]
+    show_options: bool,
+    /// Show only the differences section
+    #[arg(long)]
+    only_diff: bool,
+    /// Show only config/options
+    #[arg(long)]
+    only_config: bool,
+    /// Show only the mappings table
+    #[arg(long)]
+    only_mappings: bool,
+    /// Show unified content diffs for modified files
+    #[arg(long)]
+    diff_content: bool,
+    /// Ask the mirror's git remote what it has before reading
+    #[arg(long)]
+    fetch: bool,
+    /// Print classic line output instead of the interactive screen
+    #[arg(long)]
+    no_tui: bool,
+    #[arg(long, hide = true)]
+    trace: bool,
+    #[arg(long, hide = true)]
+    no_legend: bool,
+    #[arg(long, hide = true)]
+    no_config: bool,
+    #[arg(long, hide = true)]
+    no_mappings: bool,
+    #[arg(long, hide = true)]
+    no_diff_legend: bool,
+    #[arg(long, hide = true)]
+    no_diff: bool,
+}
+
+#[derive(Args)]
+struct DriftArgs {
+    /// Path to the config file
+    #[arg(short, long)]
+    config: Option<String>,
+    /// Print one JSON object instead of lines
+    #[arg(long)]
+    json: bool,
+    /// Ask the mirror's git remote what it has before reading
+    #[arg(long)]
+    fetch: bool,
+}
+
+#[derive(Args)]
+struct SetupArgs {
+    /// Path to the config file
+    #[arg(short, long)]
+    config: Option<String>,
+    /// Write a pointer at this configuration in your dotfiles repo
+    #[arg(long)]
+    source: Option<String>,
+}
+
+#[derive(Args)]
+struct PaletteArgs {
+    /// Print a JSON array instead of lines
+    #[arg(long)]
+    json: bool,
+}
+
+/// Whether the cockpit replaces the plain lines: only for a person at an
+/// interactive terminal who has not opted out.
+pub fn tui_enabled(env: &Env, stdin_tty: bool, stdout_tty: bool, opted_out: bool) -> bool {
+    let set = |name: &str| env.get(name).is_some();
+    let term = env.get("TERM").unwrap_or_default();
+    !opted_out
+        && !set("DOTSYNC_NO_TUI")
+        && !set("CI")
+        && !term.is_empty()
+        && term != "dumb"
+        && stdin_tty
+        && stdout_tty
+}
+
+fn colour_on(env: &Env, terminal: bool) -> bool {
+    terminal && env.get("NO_COLOR").is_none()
+}
+
+fn fail(error: impl std::fmt::Display) -> i32 {
+    eprintln!("{error}");
+    EXIT_FAILED
+}
+
+/// Parses the arguments and runs the verb, returning the exit code.
+pub fn main() -> i32 {
+    let cli = Cli::parse();
+    let env = Env::process();
+    match cli.command {
+        Command::Pull(args) => sync("pull", Direction::Pull, args, &env),
+        Command::Push(args) => sync("push", Direction::Push, args, &env),
+        Command::Diff(args) => sync(
+            "diff",
+            Direction::Push,
+            SyncArgs {
+                apply: false,
+                ..args
+            },
+            &env,
+        ),
+        Command::Status(args) => sync(
+            "status",
+            Direction::Push,
+            SyncArgs {
+                apply: false,
+                only_config: true,
+                only_mappings: true,
+                ..args
+            },
+            &env,
+        ),
+        Command::Drift(args) => drift_verb(&args, &env),
+        Command::Watch(args) => watch_verb(&args, &env),
+        Command::Setup(args) => setup(&args, &env),
+        Command::Palette(args) => palette_verb(&args, &env),
+    }
+}
+
+fn options(command: &str, args: &SyncArgs) -> Options {
+    Options {
+        command: command.to_string(),
+        apply: args.apply && !args.dry_run,
+        yes: args.yes,
+        quiet: args.quiet,
+        verbose: args.verbose,
+        create_dest: args.create_dest,
+        force_hooks: args.force_hooks,
+        legend: args.legend,
+        show_mappings: args.show_mappings,
+        show_env: args.show_env,
+        show_options: args.show_options,
+        only_config: args.only_config,
+        only_mappings: args.only_mappings,
+        diff_content: args.diff_content,
+        non_interactive: false,
+    }
+}
+
+fn palette_for(config: Option<&Config>, env: &Env, terminal: bool) -> Palette {
+    let raw = config
+        .map(|config| config.raw().clone())
+        .unwrap_or_default();
+    Palette::new(Depth::of(terminal, env), GlyphSet::load(&raw), &raw)
+}
+
+fn load_failed(error: &ConfigError, cockpit: bool, env: &Env) -> i32 {
+    if cockpit {
+        let _ = cockpit::term::run_blocking(error, &palette_for(None, env, true));
+    }
+    fail(error)
+}
+
+fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
+    let options = options(command, &args);
+    let preview = !options.apply && !options.quiet && !options.yes;
+    let stdout_tty = io::stdout().is_terminal();
+    let cockpit = preview && tui_enabled(env, io::stdin().is_terminal(), stdout_tty, args.no_tui);
+    let path = args
+        .config
+        .clone()
+        .unwrap_or_else(|| config::default_path(env));
+
+    let config = match Config::load(&path, direction, env) {
+        Ok(config) => config,
+        Err(error) => return load_failed(&error, cockpit, env),
+    };
+    let filter = Filter::new(&args.paths, config.env());
+    let glyphs = GlyphSet::load(config.raw());
+
+    if cockpit {
+        let mut sink = io::sink();
+        let created = run::ensure_destinations(
+            &config.mappings(),
+            &options,
+            &mut Logger::new(&mut sink, false),
+            &mut io::empty(),
+        );
+        let session = Session {
+            palette: palette_for(Some(&config), env, true),
+            config,
+            command: command.to_string(),
+            direction,
+            options,
+            filter,
+            created,
+        };
+        return match cockpit::term::run(&session, args.fetch) {
+            Ok(line) => {
+                println!("{line}");
+                EXIT_OK
+            }
+            Err(error) => fail(error),
+        };
+    }
+
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut stderr = io::stderr();
+    let caveats: Option<&mut dyn Write> = if io::stderr().is_terminal() {
+        Some(&mut stderr)
+    } else {
+        None
+    };
+    let mut run = Run {
+        config: &config,
+        direction,
+        log: Logger::new(&mut out, colour_on(env, stdout_tty)),
+        colors: Colors::load(config.raw()),
+        icons: ui::icons(glyphs, config.raw()),
+        options,
+        stdin: &mut input,
+        filter,
+        caveats,
+    };
+    match run.execute() {
+        Ok(()) => EXIT_OK,
+        Err(error) => fail(error),
+    }
+}
+
+fn watch_verb(args: &SyncArgs, env: &Env) -> i32 {
+    let path = args
+        .config
+        .clone()
+        .unwrap_or_else(|| config::default_path(env));
+    let config = match Config::load_watch(&path, env) {
+        Ok(config) => config,
+        Err(error) => return fail(error),
+    };
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut log = Logger::new(&mut out, colour_on(env, io::stdout().is_terminal()));
+    let icons = ui::icons(GlyphSet::load(config.raw()), config.raw());
+    let result = watch::watch(
+        &config,
+        &mut log,
+        &icons,
+        &options("watch", args),
+        &mut io::stdin().lock(),
+    );
+    match result {
+        Ok(()) => EXIT_OK,
+        Err(error) => fail(error),
+    }
+}
+
+fn setup(args: &SetupArgs, env: &Env) -> i32 {
+    let path = args
+        .config
+        .clone()
+        .unwrap_or_else(|| config::default_path(env));
+    let written = match &args.source {
+        Some(source) => config::write_source_pointer(&path, source, env)
+            .map(|path| format!("Wrote dotsync config pointer to {path}")),
+        None => config::write_default(&path, env)
+            .map(|path| format!("Wrote starter dotsync config to {path}")),
+    };
+    match written {
+        Ok(line) => {
+            println!("{line}");
+            EXIT_OK
+        }
+        Err(error) => fail(error),
+    }
+}
+
+fn presence_word(presence: Presence) -> &'static str {
+    match presence {
+        Presence::Both => "both",
+        Presence::LocalOnly => "machine",
+        Presence::RemoteOnly => "mirror",
+    }
+}
+
+/// `dotsync drift`: one line a file, `<lean> <held-by> <machine> <mirror>
+/// <reason>`, the reason last since it holds spaces, then one line a mirror
+/// repository, `repo <root> <branch> <upstream> <ahead> <behind> <dirty>`,
+/// with `-` for an absent field.
+fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
+    let path = args
+        .config
+        .clone()
+        .unwrap_or_else(|| config::default_path(env));
+    let config = match Config::load(&path, Direction::Push, env) {
+        Ok(config) => config,
+        Err(error) => return fail(Error::Config(error)),
+    };
+    let state = SyncState::load(&config.state_path());
+    let found = match drift::drift(&config, &state, args.fetch) {
+        Ok(found) => found,
+        Err(error) => return fail(error),
+    };
+
+    if args.json {
+        let rows: Vec<_> = found
+            .rows
+            .iter()
+            .map(|row| {
+                json!({
+                    "lean": row.lean.word(),
+                    "held_by": presence_word(row.presence),
+                    "machine": row.local,
+                    "mirror": row.remote,
+                    "reason": row.reason,
+                })
+            })
+            .collect();
+        let repos: Vec<_> = found
+            .repos
+            .iter()
+            .map(|repo| {
+                json!({
+                    "root": repo.root,
+                    "branch": repo.branch,
+                    "upstream": repo.upstream,
+                    "ahead": repo.ahead,
+                    "behind": repo.behind,
+                    "dirty": repo.dirty,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            json!({ "rows": rows, "repos": repos, "caveats": found.repo_caveats() })
+        );
+    } else {
+        let palette = palette_for(Some(&config), env, io::stdout().is_terminal());
+        for row in &found.rows {
+            let token = match row.lean {
+                Lean::Push => tokens::LEAN_PUSH,
+                Lean::Pull => tokens::LEAN_PULL,
+                Lean::Conflict => tokens::LEAN_CONFLICT,
+                Lean::Unknown => tokens::TEXT_SECONDARY,
+            };
+            println!(
+                "{} {} {} {} {}",
+                palette.paint(token, row.lean.word()),
+                presence_word(row.presence),
+                row.local,
+                row.remote,
+                row.reason
+            );
+        }
+        for repo in &found.repos {
+            println!(
+                "repo {} {} {} {} {} {}",
+                repo.root,
+                repo.branch,
+                repo.upstream.as_deref().unwrap_or("-"),
+                repo.ahead,
+                repo.behind,
+                repo.dirty
+            );
+        }
+        if io::stderr().is_terminal() {
+            for caveat in found.repo_caveats() {
+                eprintln!("warning: {caveat}");
+            }
+        }
+    }
+
+    if found.aligned() {
+        EXIT_OK
+    } else if found.count(Lean::Conflict) + found.count(Lean::Unknown) > 0 {
+        EXIT_UNDECIDED
+    } else {
+        EXIT_DRIFT
+    }
+}
+
+/// `dotsync palette`: every colour decision at the depth this terminal gets,
+/// `<name> <depth> <value>` a line, only the value painted, in itself.
+fn palette_verb(args: &PaletteArgs, env: &Env) -> i32 {
+    let palette = palette_for(None, env, io::stdout().is_terminal());
+    let depth = palette.depth().word();
+    if args.json {
+        let rows: Vec<_> = tokens::DECISIONS
+            .iter()
+            .map(|token| json!({ "name": token.name, "depth": depth, "value": palette.value(*token) }))
+            .collect();
+        println!("{}", serde_json::Value::Array(rows));
+    } else {
+        for token in tokens::DECISIONS {
+            let value = palette.value(*token).unwrap_or_else(|| "-".to_string());
+            println!("{} {depth} {}", token.name, palette.paint(*token, &value));
+        }
+    }
+    EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_cockpit_opens_only_for_a_person_at_a_usable_terminal() {
+        let env = |pairs: &[(&str, &str)]| Env::fixed(pairs.iter().map(|(k, v)| (*k, *v)));
+        let usable = env(&[("TERM", "xterm-256color")]);
+        assert!(tui_enabled(&usable, true, true, false));
+        assert!(!tui_enabled(&usable, true, false, false), "piped output");
+        assert!(!tui_enabled(&usable, false, true, false), "piped input");
+        assert!(!tui_enabled(&usable, true, true, true), "--no-tui");
+        assert!(!tui_enabled(&env(&[("TERM", "dumb")]), true, true, false));
+        assert!(!tui_enabled(&env(&[]), true, true, false), "no TERM");
+        assert!(!tui_enabled(
+            &env(&[("TERM", "xterm"), ("CI", "true")]),
+            true,
+            true,
+            false
+        ));
+        assert!(!tui_enabled(
+            &env(&[("TERM", "xterm"), ("DOTSYNC_NO_TUI", "1")]),
+            true,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_dry_run_wins_over_apply_and_the_deprecated_flags_are_still_accepted() {
+        let cli = Cli::parse_from([
+            "dotsync",
+            "pull",
+            "--apply",
+            "--dry-run",
+            "--no-legend",
+            "nvim",
+        ]);
+        let Command::Pull(args) = cli.command else {
+            panic!("pull");
+        };
+        assert!(!options("pull", &args).apply);
+        assert_eq!(args.paths, ["nvim"]);
+    }
+
+    #[test]
+    fn init_is_setup_under_its_older_name() {
+        let cli = Cli::parse_from(["dotsync", "init", "--source", "/x"]);
+        assert!(matches!(cli.command, Command::Setup(_)));
+    }
+}

@@ -6,7 +6,7 @@ Instructions for AI agents working on this codebase. This is the single source o
 
 Every task you plan or pick up carries an explicit **complexity** rating and the **model** it runs on — state both (`complexity · model · why`) in the plan, the epic ticket, or the task list so the choice is deliberate and reviewable, not implicit. When you decompose work, tag each piece; don't leave the model a running default nobody chose.
 
-- **Default to the most capable model.** Correctness-critical, interdependent, or context-heavy work — the path-matching/diff engine, the config deep-merge, anything where a subtle mistake breaks parity with the Ruby original — stays there even when it is large. Delegating hard work to a cheaper run because it's tedious is a false economy.
+- **Default to the most capable model.** Correctness-critical, interdependent, or context-heavy work — the path-matching/diff engine, the config deep-merge, the write path, anything where a subtle mistake changes which files a run moves — stays there even when it is large. Delegating hard work to a cheaper run because it's tedious is a false economy.
 - **Escalate to a cheaper/faster model only when the complexity genuinely pays off there** and the task isn't the correctness-critical / interdependent / context-heavy kind above. When it's a close call, stay on the capable model.
 - **Record the call, one clause of why.** e.g. `complexity: complex · model: <capable> · why: parity-critical glob semantics`. The rating is about consequence and coupling, not line count.
 
@@ -16,61 +16,61 @@ This project runs on the [agent-sdlc](https://github.com/dsaenztagarro/agent-sdl
 
 ## Project Overview
 
-`dotsync` is a single, self-contained **Go** binary that synchronizes dotfiles between a machine and a mirror/repository, in either direction, with diff preview, backups, filtering, hooks, and a live-watch daemon. It has no runtime prerequisites — download the binary and run it on a fresh machine. See the [README](README.md).
+`dotsync` is a single, self-contained **Rust** binary that synchronizes dotfiles between a machine and a mirror repository, in either direction, with a full-screen cockpit that shows each file's content diff and applies any file alone, a two-way drift read, backups, filtering, hooks, and a live-watch daemon. See the [README](README.md).
 
-This is the **Go rewrite** of the original Ruby gem (now at [`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)). **Behavioral parity with the Ruby original is the governing constraint** during the migration: the Go binary must reproduce the Ruby tool's observable behavior (filesystem effects, exit codes, semantically-equivalent output). The rationale, alternatives, and phased plan are recorded in the ADRs under `docs/architecture/decisions/`.
+It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dotsync-ruby`](https://github.com/dsaenztagarro/dotsync-ruby)), a Go binary up to v0.6.1, and this one. **The plain line output and what a run writes are a contract with those earlier versions**: a change to either is checked against an older binary with the parity harness. Where this version departs on purpose, a decision record says so. The rationale and alternatives are in the ADRs under `docs/architecture/decisions/`.
 
 ## Tech Stack
 
-- **Language:** Go (1.25+). Standard library first; zero runtime prerequisites in the shipped binary.
-- **CLI:** cobra — the command tree, flag surface, and exit-code contract.
-- **TUI:** bubbletea / lipgloss / bubbles (Charm) — the full-screen cockpit, shipped for `status` and the preview commands ([ADR 0003](docs/architecture/decisions/0003-interactive-tui-as-an-additive-tty-only-layer.md)).
-- **Config:** BurntSushi/toml — parsed to a dynamic tree for deep-merge, then decoded.
-- **Filesystem watch:** fsnotify/fsnotify — native FSEvents/inotify, walked recursively by `internal/action/watch.go` (the analog of Ruby's `listen`).
-- **Release:** GoReleaser (planned) — cross-compiled archives, checksums, Homebrew tap, `curl | sh` installer.
+- **Language:** Rust (edition 2024). No runtime prerequisites in the shipped binary beyond `git`, which the drift read uses when the mirror is a repository and does without when it is not.
+- **CLI:** clap: the command tree, the flag surface, and the exit-code contract.
+- **TUI:** ratatui, through [`cli-ui`](https://github.com/dsaenztagarro/cli-ui), the widgets every terminal client of the design system shares. A private git dependency pinned by revision ([ADR 0006](docs/architecture/decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md)).
+- **Config:** `toml`, parsed to a dynamic table for the deep-merge, then read into mappings.
+- **Content diff:** `similar`. **Filesystem watch:** `notify`. **Sync state:** `sha2` and `serde_json`.
 
 ## Common Commands
 
 ```bash
-# gate:    make gate                     # gofmt + vet + test + build, what CI runs
-# build:   make build                    # ./dotsync, with the release version stamped in
+# gate:    make gate                     # fmt + clippy + test + build, what CI runs
+# build:   make build                    # target/release/dotsync
 # install: make install                  # into $XDG_BIN_HOME (or ~/.local/bin)
-# parity:  make parity                   # differential harness vs the Ruby oracle
-# test:    go test ./...                 # a single check by hand; no make alias for it
-# run:     go run ./cmd/dotsync <command> [flags]
+# parity:  make parity                   # differential harness vs an older dotsync (DOTSYNC_ORACLE)
+# design:  make design                   # vendor the token set from ../dotsync-ds and regenerate src/ui/tokens.rs
+# test:    cargo test                    # a single check by hand; no make alias for it
+# run:     cargo run -- <command> [flags]
 ```
-
-Use `make build`/`make install` rather than a bare `go build`: only the Makefile passes the `-ldflags` that stamp the release into the binary, so a hand-rolled build reports the version compiled into `internal/cli` — the *previous* release on every commit after a tag.
 
 ## Architecture
 
-dotsync is layered so that **the engine computes data and renders nothing** — the single most important rule. Each consumer (the classic line renderer, the full-screen TUI, and the golden test harness) renders the same engine data structures. This keeps the TUI additive rather than a fork and keeps the non-interactive CLI contract intact.
+dotsync is layered so that **the engine computes data and renders nothing**, the single most important rule. Each consumer (the plain line renderer, the cockpit, the headless verbs and the tests) draws the same values. This keeps the cockpit additive and the non-interactive contract intact.
 
 ```
-              +-----------+     +--------+     +----------+
-  config ---> |  model    | --> | engine | --> |  render  | --> stdout / TUI
-  (TOML)      | (Mapping) |     | (Diff) |     | (classic |
-              +-----------+     +--------+     |  + TUI)  |
-                                   |           +----------+
-                                   v
-                              transfer (apply)
+              +-----------+     +--------+     +--------+     +-----------------+
+  config ---> |  mapping  | --> | engine | --> |  plan  | --> | run (lines)     | --> stdout
+  (TOML)      |           |     | (Diff) |     | drift  |     | cockpit (TUI)   | --> terminal
+              +-----------+     +--------+     +--------+     | cli verbs       |
+                                                  |           +-----------------+
+                                                  v
+                                   transfer, backups, hooks, sync state
 ```
 
-Key files (packages under `internal/`):
+Key modules under `src/`:
 
-- `internal/paths` — path handling ported from Ruby `PathUtils`: `$(\w+)` env expansion, `~` expansion, darwin `/tmp`→`/private/tmp`, `$VAR` colorization.
-- `internal/fsutil` — size-first content comparison and symlink-following stat helpers (`Exists`/`IsFile`/`IsDir`).
-- `internal/model` — the domain: `Mapping` (include/ignore/skip/prune matching, validity, `manifest_key`, `apply_to`) and a Ruby-compatible `fnmatch` (default flags — no `FNM_PATHNAME`).
-- `internal/engine` — `DirectoryDiffer`: source-index Set, subtree pruning, force-mode removals, ignore filtering; returns a `Diff`.
-- `internal/transfer` — `FileTransfer`: atomic temp-write + rename, symlink preservation, type-conflict handling, empty-dir pruning.
-- `internal/config` — TOML load, deep-merge (`include`), `source` indirection, `[sync.*]` shorthands.
-- `internal/action` — orchestrates a run: sections, diffs, confirmation, backups, transfer, hooks; and builds the TUI's view-model (`tui.go`).
-- `internal/cli` — cobra command tree, the flag/exit-code contract, and the TTY gate that picks the renderer.
-- `internal/render` — the classic line renderer (palette, icons, `Logger`).
-- `internal/render/tui` — the bubbletea cockpit: view-model, lipgloss theme, layout. Additive and TTY-only, so the classic output contract is untouched — see the [explainer](docs/architecture/tui-cockpit.md).
-- `cmd/dotsync` — the binary entrypoint.
+- `paths`: `$VAR` and `~` expansion against an `Env` (process, then `[vars]`, then XDG defaults), lexical cleaning, the macOS `/tmp` translation.
+- `fnmatch`, `fsutil`: Ruby-compatible glob matching with default flags, size-first comparison, the walk.
+- `mapping`: one source synced to one destination, with its `force`, `only`, `ignore`, hooks and validity.
+- `engine`: the diff of one mapping: source index, subtree pruning, force-mode removals, ignore filtering.
+- `transfer`: atomic copy, symlink recreation, type-conflict refusal, empty-folder pruning.
+- `config`: TOML load, `source`, `include`, deep-merge, `[vars]`, shorthands, validation, the self-reference finding.
+- `plan`: every mapping's changes computed once; applying a whole run or any rows of it; backups and orphans.
+- `drift`, `state`, `repo`: the two-way read, the last-synced record, the mirror as a git repository.
+- `textdiff`: one file's content difference as lines.
+- `run`, `render`, `watch`: the plain line face and the watch daemon.
+- `ui`: the generated token module, the palette, and dotsync's own components (`ui::INVENTORY`).
+- `cockpit`: the session and snapshot, the app's pure state, the views, the terminal loop.
+- `cli`: clap, the TTY gate that picks the renderer, the headless verbs and their exit codes.
 
-**Parity harness:** behavioral parity is verified by a golden/differential harness that runs the Ruby oracle and the Go binary against a shared fixture corpus and diffs filesystem state, exit codes, and (ANSI-stripped) output. See its explainer under `docs/architecture/` once built.
+**Parity harness:** `script/parity.sh` runs an older dotsync and this checkout against the same fixtures and diffs the output and the trees each leaves.
 
 ## Documentation Conventions
 
@@ -80,7 +80,7 @@ Key files (packages under `internal/`):
 
 ## Preserve Architectural Understanding
 
-For any non-trivial mechanism — the diff engine's pruning/source-index scheme, the config deep-merge, the parity harness, the TUI event loop — keep a *how-it-works* explainer under `docs/architecture/` (a plain `*.md`). This is **complementary to ADRs, not a substitute**: the ADR records *why*; the explainer records *how it actually works today* so a maintainer (or a future agent) can rebuild the mental model without reverse-engineering the code.
+For any non-trivial mechanism — the diff engine's pruning/source-index scheme, the config deep-merge, the drift read, the cockpit's loop — keep a *how-it-works* explainer under `docs/architecture/` (a plain `*.md`). This is **complementary to ADRs, not a substitute**: the ADR records *why*; the explainer records *how it actually works today* so a maintainer (or a future agent) can rebuild the mental model without reverse-engineering the code.
 
 - **When you build or materially change such a mechanism, write or update its explainer as part of the same work** — don't wait to be asked, and cross-link the explainer and its ADR both ways. Use [`docs/architecture/EXPLAINER-TEMPLATE.md`](docs/architecture/EXPLAINER-TEMPLATE.md).
 
@@ -97,24 +97,48 @@ Good (ASCII):
 +--------+     +--------+
 ```
 
-## Design workflow (the TUI cockpit)
+## Design
 
-dotsync's UI is a **terminal TUI** (the full-screen review-and-apply cockpit), not a web surface — so the HTML **Claude Design** canvas flow and a design-system binding do **not** apply here (`docs/designs/DESIGN-SYSTEM.md` is marked N/A). The lightweight part of the workflow still does:
+Design lives in [`dotsync-ds`](https://github.com/dsaenztagarro/dotsync-ds): the palette additions, the briefs, the pages Claude Design returns, and the generator. It extends [`cli-ds`](https://github.com/dsaenztagarro/cli-ds), the design system every terminal client shares, and its widgets arrive here as code, through `cli-ui`. This repository is code and decision records only.
 
-1. **Brief.** A new or reworked TUI screen starts as a short **design brief** in `docs/designs/briefs/proposed/<name>.brief.md` (see [`docs/designs/README.md`](docs/designs/README.md)) — the surface, its states, key bindings, and intent, with an **ASCII mockup** standing in for the HTML canvas.
-2. **Build to it.** Implement the screen against the brief; the TUI must degrade to the classic renderer on non-TTY / `--yes` / `--quiet` / piped / CI.
-3. **Verify & promote.** Every interactive workflow the brief specifies gets a test; driving the runtime surface (an actual TTY session) is how fidelity is confirmed. When shipped, move the brief `proposed/ → shipped/`; a design decision worth keeping becomes an ADR.
+Exactly one file crosses the boundary, and it is data:
 
-If dotsync ever grows a genuine web surface, restore the full Claude Design flow from the template.
+```
+dotsync-ds/dist/tokens.toml  ->  design/tokens.toml  ->  UPDATE_TOKENS=1 cargo test --test tokens  ->  src/ui/tokens.rs
+```
+
+- `design/tokens.toml` is vendored by `make design`, stamped with the revision it came from. `src/ui/tokens.rs` is generated, and `cargo test --test tokens` fails while it is hand-edited or stale.
+- **No colour or glyph outside the token set**, the person's `[colors]` and `[icons]`, and the plain renderer's fixed defaults. A missing token is a brief to `dotsync-ds`, never a local literal.
+- **A view composes only from a closed inventory**: `cli-ui`'s widgets and the components in `ui::INVENTORY`. A widget every terminal client needs goes to `cli-ds` through its briefs.
+- **Every read the cockpit shows is also a verb** with a stable, field-ordered plain line and `--json`, colour gated on a terminal and on `NO_COLOR`, and an exit code that answers a question about the domain.
+- **A read that failed never renders as empty**, and a first run is a setup screen, never a stack trace.
+- **The cockpit never opens** for a pipe, `CI`, `TERM=dumb`, `--no-tui`, `--quiet`, `--yes` or `--apply`.
+- A page shows the surface; what the code does is decided here, by a test or a decision record. **Code cites a decision record or a test, never a brief or a design page.**
+
+### The names the design skills read
+
+- **Design repository:** `dotsync-ds`
+- **Design checkout:** `~/Code/dotsync-ds`
+- **Regenerate command:** `rake tokens`
+- **Design suite:** `rake`
+- **Artefact form:** `token set`
+- **Artefact source:** `dist/tokens.toml`
+- **Artefact vendored at:** `design/tokens.toml`
+- **Vendor command:** `make design`
+- **Triage command:** none: the code reads token names only through the generated module, so a name the set no longer defines fails `cargo build`
+- **Own component styles:** none: the components in `src/ui/` paint only through the generated token module
+- **Shared design system:** `cli-ds`
+- **Shared system channel:** vendored into `dotsync-ds` and resolved into the artefact; the widgets arrive through the `cli-ui` revision in `Cargo.toml`
+- **Decision records:** `docs/architecture/decisions/`
 
 ## Testing Guidelines
 
 ### Test the real thing; don't mock the object under test
 
-A test that stubs the very thing it is checking proves the stub, not the app. Default to **real collaborators and fixtures**: build actual `Mapping`s over real temp directories, run the real diff/transfer, and assert on real filesystem outcomes. The existing `internal/**/*_test.go` files are seeded directly from the Ruby RSpec cases and run against `t.TempDir()` trees — extend that style.
+A test that stubs the very thing it is checking proves the stub, not the app. Default to **real collaborators and fixtures**: build actual `Mapping`s over real temp directories, run the real diff/transfer, and assert on real filesystem outcomes. The tests beside each module run against real temporary trees, and `tests/cli.rs` runs the built binary — extend that style. A test's name states the rule it holds, so `cargo test -- --list` reads as what the tool does.
 
 Reserve test doubles for **genuine boundaries**, never the object under test or its in-process collaborators:
-- **The network / external services** (e.g. the GitHub Releases version check).
+- **The network / external services.**
 - **Infrastructure you cannot stand up in a unit test.**
 - **Forced-error injection you cannot otherwise reproduce** (e.g. permission/disk-full errors).
 
@@ -122,20 +146,21 @@ The tell for an over-coupled test: refactoring an implementation, without changi
 
 ### Verify the runtime surface
 
-When a change has a runtime surface, **drive it and observe the behavior** before considering it done — passing tests are necessary, not sufficient. For parity-affecting changes, the golden/differential harness against the Ruby oracle is the authoritative check.
+When a change has a runtime surface, **drive it and observe the behavior** before considering it done — passing tests are necessary, not sufficient. The cockpit is driven in a real terminal session. For a change to the plain output or to what a run writes, the parity harness against an older dotsync is the authoritative check.
 
 ## CI / gate
 
 Before a change ships, `make gate` must be green (also what the `sdlc` plugin's build and review steps defer to).
 It is the single definition of the gate — CI runs the same target — and it covers:
 
-- `gofmt -l .` prints nothing (all files formatted). Note that `gofmt -l` exits `0` even when it names files, which is why the check belongs in the target and not in a typed command.
-- `go vet ./...` passes.
-- `go test ./...` passes.
-- `go build ./cmd/dotsync` compiles.
+- `cargo fmt --all -- --check` passes.
+- `cargo clippy --all-targets --locked -- -D warnings` passes.
+- `cargo test --locked` passes: the module tests, the binary's end-to-end tests, and the token module check.
+- `cargo build --locked` compiles.
 
-For parity-affecting changes, additionally: `make parity` passes against the Ruby oracle.
-It is not part of `make gate` because it needs the Ruby gem on `PATH`, which CI does not have.
+For a change to the plain output or to what a run writes, additionally: `make parity` passes against an older dotsync.
+It is not part of `make gate` because it needs an oracle binary, which CI does not have.
+CI fetches `cli-ui` over SSH with a read-only deploy key, the `CLI_UI_DEPLOY_KEY` secret.
 
 ## Development Workflow
 

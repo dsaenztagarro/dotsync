@@ -1,6 +1,6 @@
 # 0002. Rewrite dotsync in Go as a single binary
 
-**Status:** Accepted · **Scope:** Language, runtime, distribution · **Decision:** Reimplement dotsync as a single self-contained Go binary with a full-screen TUI, replacing the Ruby gem, and ship it via GitHub Releases while dual-shipping and then deprecating the gem.
+**Status:** Superseded by [0006](0006-port-to-rust-on-the-shared-terminal-widgets.md) · **Scope:** Language, runtime, distribution · **Decision:** Reimplement dotsync as a single self-contained Go binary with a full-screen TUI, replacing the Ruby gem, and ship it via GitHub Releases while dual-shipping and then deprecating the gem.
 
 This records why dotsync is being rewritten from Ruby to a compiled Go binary — the goals, the language evaluation, and the transition plan — so the choice is discoverable rather than reconstructed from commit history.
 

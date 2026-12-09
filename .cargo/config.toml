@@ -1,0 +1,4 @@
+# cli-ui is a private repository fetched over SSH. Cargo's built-in git
+# client does not read the SSH agent or ~/.ssh/config; the git CLI does.
+[net]
+git-fetch-with-cli = true

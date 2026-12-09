@@ -1,6 +1,6 @@
 # 0003. The interactive TUI is an additive, TTY-only, read-only layer
 
-**Status:** Accepted · **Scope:** presentation layer (`internal/render`, `internal/action`, `internal/cli`) · **Decision:** the Bubble Tea cockpit replaces the classic renderer only for a human at an interactive terminal running a preview, and never applies changes; every other invocation keeps today's line output byte-for-byte.
+**Status:** Superseded by [0007](0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md) · **Scope:** presentation layer (`internal/render`, `internal/action`, `internal/cli`) · **Decision:** the Bubble Tea cockpit replaces the classic renderer only for a human at an interactive terminal running a preview, and never applies changes; every other invocation keeps today's line output byte-for-byte.
 
 This records where the boundary between the two renderers sits, and why the cockpit was given no power to mutate the filesystem. Both halves of that were live options, and both are load-bearing: one protects the parity contract the migration is being judged against, the other keeps the destructive path on the code that has been verified against the Ruby oracle.
 
