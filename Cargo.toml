@@ -1,0 +1,42 @@
+[package]
+name = "dotsync"
+version = "0.7.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Keeps dotfiles in sync between a machine and a mirror repository, in either direction"
+repository = "https://github.com/dsaenztagarro/dotsync"
+publish = false
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+# The widgets every terminal client of the design system shares, painted
+# through `cli_ui::Theme`. Pinned by revision: the repository is private and
+# unpublished.
+cli-ui = { git = "ssh://git@github.com/dsaenztagarro/cli-ui.git", rev = "864db6b" }
+# The local time a backup folder is named for.
+jiff = "0.2"
+# Recursive native file events for `dotsync watch`.
+notify = "8"
+# The version and features cli-ui builds with, so the two share one copy and
+# one `Color`.
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The content hash the sync state records as a file's last-synced base.
+sha2 = "0.10"
+signal-hook = "0.3"
+# The unified diff of one file, for the cockpit's diff panel and --diff-content.
+similar = "2"
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "dotsync"
+path = "src/main.rs"
+
+[profile.release]
+lto = "thin"
+strip = true

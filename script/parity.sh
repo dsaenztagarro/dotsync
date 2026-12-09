@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 #
-# Differential parity harness: runs the Ruby oracle (`dotsync`, the original
-# gem) and the Go binary against IDENTICAL fixtures, then diffs the resulting
-# destination trees (path + type + mode + content-hash + symlink target). Any
-# difference is a parity regression.
+# Differential parity harness: runs an oracle (an earlier dotsync, the Go
+# binary of v0.6.1 or the Ruby gem) and this checkout's binary against
+# IDENTICAL fixtures, then diffs what each printed and the trees each left
+# behind (path + type + mode + content hash + symlink target). Any difference
+# is a parity regression of the plain line output or of what a run writes.
 #
-# This is a LOCAL tool, not part of CI: it requires the Ruby `dotsync` gem
-# installed on PATH as the oracle. CI runs the Go unit tests instead.
+# This is a LOCAL tool, not part of the gate: it needs an oracle binary.
 #
-# Usage:  script/parity.sh
-# Requires: the `dotsync` Ruby gem on PATH, and Go.
+# Usage:  DOTSYNC_ORACLE=/path/to/older/dotsync script/parity.sh
 
 set -euo pipefail
 
@@ -17,31 +16,34 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-RUBY_BIN="${DOTSYNC_RUBY:-dotsync}"
-GO_BIN="$WORK/dotsync-go"
-
-if ! command -v "$RUBY_BIN" >/dev/null 2>&1; then
-  echo "error: Ruby oracle '$RUBY_BIN' not found on PATH (set DOTSYNC_RUBY)." >&2
+ORACLE="${DOTSYNC_ORACLE:-dotsync}"
+if ! command -v "$ORACLE" >/dev/null 2>&1; then
+  echo "error: oracle '$ORACLE' not found (set DOTSYNC_ORACLE)." >&2
   exit 2
 fi
-( cd "$ROOT" && go build -o "$GO_BIN" ./cmd/dotsync )
+( cd "$ROOT" && cargo build --quiet )
+NEW="$ROOT/target/debug/dotsync"
 
-# Common environment: no cache, no update check, no color — deterministic runs.
-run_engine() { # <bin> <dir>
+# run_engine <bin> <dir> <args...>: deterministic environment, output with the
+# fixture's own path and the backup timestamp written out of it.
+run_engine() {
   local bin="$1" dir="$2"
-  DOTSYNC_NO_CACHE=1 DOTSYNC_NO_UPDATE_CHECK=1 NO_COLOR=1 \
-    XDG_DATA_HOME="$dir/xdg" XDG_CONFIG_HOME="$dir/cfg" \
-    "$bin" pull --apply --yes -c "$dir/config.toml" >/dev/null 2>&1 || true
+  shift 2
+  ( cd "$dir" && DOTSYNC_NO_CACHE=1 DOTSYNC_NO_UPDATE_CHECK=1 NO_COLOR=1 \
+      HOME="$dir/home" XDG_DATA_HOME="$dir/xdg" XDG_CONFIG_HOME="$dir/cfg" \
+      XDG_STATE_HOME="$dir/state" ROOT="$dir" \
+      "$bin" "$@" -c "$dir/config.toml" 2>&1 </dev/null || true ) |
+    sed -e "s|/private$dir|<root>|g" -e "s|$dir|<root>|g" \
+        -e 's|backups/[0-9]\{14\}|backups/<stamp>|g'
 }
 
-# snapshot <dest-dir> -> normalized, sorted description of the tree.
+# snapshot <dir> -> normalized, sorted description of both trees.
 snapshot() {
-  local dest="$1"
-  ( cd "$dest" && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+  ( cd "$1" && find local remote \( -type f -o -type l \) 2>/dev/null | LC_ALL=C sort | while read -r f; do
       if [ -L "$f" ]; then
         printf '%s\tsymlink\t%s\n' "$f" "$(readlink "$f")"
       else
-        printf '%s\tfile\t%s\t%s\n' "$f" "$(stat -f '%Lp' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')"
+        printf '%s\tfile\t%s\t%s\n' "$f" "$(stat -f '%Lp' "$f" 2>/dev/null || stat -c '%a' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')"
       fi
     done )
 }
@@ -49,17 +51,19 @@ snapshot() {
 PASS=0
 FAIL=0
 
-# scenario <name> <setup-fn>: builds identical fixtures for each engine, runs
-# both, and diffs the destination trees.
+# scenario <name> <setup-fn> <args...>: one invocation, compared on output
+# and on the trees it leaves.
 scenario() {
   local name="$1" setup="$2"
-  local rdir="$WORK/$name/ruby" gdir="$WORK/$name/go"
-  mkdir -p "$rdir" "$gdir"
-  "$setup" "$rdir"
-  "$setup" "$gdir"
-  run_engine "$RUBY_BIN" "$rdir"
-  run_engine "$GO_BIN" "$gdir"
-  if diff <(snapshot "$rdir/local") <(snapshot "$gdir/local") >"$WORK/$name.diff"; then
+  shift 2
+  local odir="$WORK/$name/oracle/w" ndir="$WORK/$name/new/w"
+  mkdir -p "$odir/home" "$ndir/home"
+  "$setup" "$odir"
+  "$setup" "$ndir"
+  run_engine "$ORACLE" "$odir" "$@" >"$WORK/$name.oracle.out"
+  run_engine "$NEW" "$ndir" "$@" >"$WORK/$name.new.out"
+  if diff "$WORK/$name.oracle.out" "$WORK/$name.new.out" >"$WORK/$name.diff" &&
+     diff <(snapshot "$odir") <(snapshot "$ndir") >>"$WORK/$name.diff"; then
     printf '  PASS  %s\n' "$name"
     PASS=$((PASS + 1))
   else
@@ -70,12 +74,12 @@ scenario() {
 }
 
 pull_config() { # <dir> <extra toml lines>
-  cat >"$1/config.toml" <<EOF
+  cat >"$1/config.toml" <<TOML
 [[pull.mappings]]
 src = "$1/remote"
 dest = "$1/local"
 $2
-EOF
+TOML
 }
 
 setup_force() {
@@ -124,12 +128,56 @@ setup_glob() {
   pull_config "$d" 'only = ["local.*.plist"]'
 }
 
-echo "dotsync parity: Ruby oracle ($("$RUBY_BIN" --version)) vs Go binary"
-scenario force "setup_force"
-scenario only "setup_only"
-scenario ignore "setup_ignore"
-scenario symlink "setup_symlink"
-scenario glob "setup_glob"
+# A two-way configuration with a file mapping, a hook, an invalid mapping and
+# a mode worth keeping.
+setup_sync() {
+  local d="$1"
+  mkdir -p "$d/local/app/sub" "$d/remote/app" "$d/local/bin" "$d/remote/bin"
+  printf 'one\n' >"$d/local/app/a.conf"
+  printf 'uno\n' >"$d/remote/app/a.conf"
+  printf 'deep\n' >"$d/local/app/sub/deep.conf"
+  printf 'only-remote\n' >"$d/remote/app/r.conf"
+  printf '#!/bin/sh\n' >"$d/local/bin/tool"
+  chmod 755 "$d/local/bin/tool"
+  printf 'f\n' >"$d/local/single"
+  printf 'g\n' >"$d/remote/single"
+  cat >"$d/config.toml" <<TOML
+[[sync.mappings]]
+local = "\$ROOT/local/app"
+remote = "\$ROOT/remote/app"
+hooks = { post_sync = "true {files}", post_pull = ["echo failing >&2; exit 2"] }
+
+[[sync.mappings]]
+local = "\$ROOT/local/bin"
+remote = "\$ROOT/remote/bin"
+force = true
+ignore = ["cache"]
+
+[[sync.mappings]]
+local = "\$ROOT/local/single"
+remote = "\$ROOT/remote/single"
+
+[[sync.mappings]]
+local = "\$ROOT/local/missing"
+remote = "\$ROOT/remote/missing"
+TOML
+}
+
+echo "dotsync parity: oracle ($("$ORACLE" --version 2>&1 | head -1)) vs this checkout"
+scenario force setup_force pull --apply --yes
+scenario only setup_only pull --apply --yes
+scenario ignore setup_ignore pull --apply --yes
+scenario symlink setup_symlink pull --apply --yes
+scenario glob setup_glob pull --apply --yes
+scenario force-preview setup_force pull -v
+scenario sync-status setup_sync status
+scenario sync-diff setup_sync diff --legend --show-env --show-options
+scenario sync-push-preview setup_sync push -v
+scenario sync-pull-preview setup_sync pull
+scenario sync-push-apply setup_sync push --apply --yes
+scenario sync-pull-apply setup_sync pull --apply --yes -v
+scenario sync-pull-quiet setup_sync pull --apply --yes --quiet
+scenario sync-force-hooks setup_sync push --apply --yes --force-hooks --quiet
 
 echo "----"
 echo "parity: $PASS passed, $FAIL failed"

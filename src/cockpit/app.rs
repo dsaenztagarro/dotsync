@@ -1,0 +1,1014 @@
+//! The cockpit's state and what each key does to it. Nothing here touches
+//! the terminal or writes a file: a key that would write returns an
+//! [`Effect`], and the loop that owns the session carries it out.
+
+use std::collections::{BTreeSet, HashMap};
+
+use cli_ui::{Level, Notification, SearchBox};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::config::Direction;
+use crate::drift::{DriftRow, Lean};
+use crate::engine::Kind;
+use crate::plan::{self, Row};
+use crate::textdiff::{self, FileDiff};
+
+use super::{MappingView, Request, Snapshot, directed, reversed};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Drift,
+    Changes,
+    Mappings,
+    Config,
+}
+
+impl Tab {
+    pub fn word(self) -> &'static str {
+        match self {
+            Tab::Drift => "drift",
+            Tab::Changes => "changes",
+            Tab::Mappings => "mappings",
+            Tab::Config => "config",
+        }
+    }
+
+    fn slot(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    List,
+    /// The body replaced by the selected row's full detail, scrolled.
+    Describe {
+        scroll: usize,
+    },
+    /// The key list.
+    Keys,
+    /// Waiting for `y` before anything is written.
+    Confirm {
+        requests: Vec<Request>,
+        sentence: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Quit,
+    Apply(Vec<Request>),
+    /// Read everything again; `fetch` asks the mirror's remote first.
+    Refresh {
+        fetch: bool,
+    },
+}
+
+/// One line of the Config view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigLine {
+    Heading(&'static str),
+    Pair(String, String),
+}
+
+/// What the cursor is on.
+pub enum Selected<'a> {
+    Change(&'a Row),
+    Drift(&'a DriftRow),
+    Mapping(&'a MappingView),
+    None,
+}
+
+pub struct App {
+    pub snapshot: Snapshot,
+    pub tabs: Vec<Tab>,
+    pub tab: usize,
+    cursors: [usize; 4],
+    /// Rows ticked for the next apply, by the path they write.
+    pub ticked: BTreeSet<String>,
+    pub search: SearchBox,
+    pub mode: Mode,
+    /// Whether the pane that follows the cursor is drawn.
+    pub preview: bool,
+    pub notification: Option<Notification>,
+    /// Bumped with each notification, so the loop can time the newest.
+    pub notified: u64,
+    /// What this session applied, for the line left behind on exit.
+    pub applied: Vec<String>,
+    pending_g: bool,
+    diffs: HashMap<(String, String), FileDiff>,
+}
+
+impl App {
+    pub fn new(snapshot: Snapshot) -> App {
+        let mut tabs = Vec::new();
+        if snapshot.drift.is_some() {
+            tabs.push(Tab::Drift);
+        }
+        if snapshot.changes.is_some() {
+            tabs.push(Tab::Changes);
+        }
+        tabs.extend([Tab::Mappings, Tab::Config]);
+        App {
+            snapshot,
+            tabs,
+            tab: 0,
+            cursors: [0; 4],
+            ticked: BTreeSet::new(),
+            search: SearchBox::default(),
+            mode: Mode::List,
+            preview: true,
+            notification: None,
+            notified: 0,
+            applied: Vec::new(),
+            pending_g: false,
+            diffs: HashMap::new(),
+        }
+    }
+
+    pub fn current(&self) -> Tab {
+        self.tabs[self.tab]
+    }
+
+    pub fn notify(&mut self, level: Level, text: impl Into<String>) {
+        self.notification = Some(Notification::new(level, text));
+        self.notified += 1;
+    }
+
+    /// A fresh read replaces the old one; the cursor stays where it was and a
+    /// tick survives only while its row does.
+    pub fn replace(&mut self, snapshot: Snapshot) {
+        self.snapshot = snapshot;
+        self.diffs.clear();
+        let alive: BTreeSet<String> = self
+            .snapshot
+            .changes
+            .iter()
+            .flatten()
+            .map(|row| row.change.dest.clone())
+            .chain(
+                self.snapshot
+                    .drift
+                    .iter()
+                    .flat_map(|drift| drift.rows.iter().map(|row| row.local.clone())),
+            )
+            .collect();
+        self.ticked.retain(|path| alive.contains(path));
+        if matches!(self.mode, Mode::Describe { .. }) && matches!(self.selected(), Selected::None) {
+            self.mode = Mode::List;
+        }
+    }
+
+    pub fn config_lines(&self) -> Vec<ConfigLine> {
+        let mut lines = Vec::new();
+        for section in &self.snapshot.sections {
+            lines.push(ConfigLine::Heading(section.heading));
+            for (key, value) in &section.rows {
+                lines.push(ConfigLine::Pair(key.clone(), value.clone()));
+            }
+        }
+        lines
+    }
+
+    fn matches(&self, haystacks: &[&str]) -> bool {
+        let query = self.search.query.to_lowercase();
+        query.is_empty()
+            || haystacks
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query))
+    }
+
+    /// How many rows the current view holds before any filter.
+    pub fn total(&self) -> usize {
+        match self.current() {
+            Tab::Drift => self.snapshot.drift.as_ref().map_or(0, |d| d.rows.len()),
+            Tab::Changes => self.snapshot.changes.as_ref().map_or(0, Vec::len),
+            Tab::Mappings => self.snapshot.mappings.len(),
+            Tab::Config => self
+                .config_lines()
+                .iter()
+                .filter(|line| matches!(line, ConfigLine::Pair(..)))
+                .count(),
+        }
+    }
+
+    /// The rows the current view shows under the filter, as positions in its
+    /// own list.
+    pub fn visible(&self) -> Vec<usize> {
+        match self.current() {
+            Tab::Drift => self
+                .snapshot
+                .drift
+                .iter()
+                .flat_map(|drift| drift.rows.iter().enumerate())
+                .filter(|(_, row)| {
+                    self.matches(&[
+                        &row.display,
+                        &row.remote_display,
+                        row.lean.word(),
+                        row.reason,
+                    ])
+                })
+                .map(|(at, _)| at)
+                .collect(),
+            Tab::Changes => self
+                .snapshot
+                .changes
+                .iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, row)| self.matches(&[&row.change.display]))
+                .map(|(at, _)| at)
+                .collect(),
+            Tab::Mappings => self
+                .snapshot
+                .mappings
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| self.matches(&[&m.src, &m.dest, &m.real_src, &m.real_dest]))
+                .map(|(at, _)| at)
+                .collect(),
+            Tab::Config => {
+                let lines = self.config_lines();
+                lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, line)| match line {
+                        ConfigLine::Heading(_) => true,
+                        ConfigLine::Pair(key, value) => self.matches(&[key, value]),
+                    })
+                    .map(|(at, _)| at)
+                    .collect()
+            }
+        }
+    }
+
+    /// How many of the visible rows are records, which is what a count names.
+    pub fn visible_count(&self) -> usize {
+        match self.current() {
+            Tab::Config => {
+                let lines = self.config_lines();
+                self.visible()
+                    .into_iter()
+                    .filter(|at| matches!(lines[*at], ConfigLine::Pair(..)))
+                    .count()
+            }
+            _ => self.visible().len(),
+        }
+    }
+
+    pub fn cursor(&self) -> usize {
+        let last = self.visible().len().saturating_sub(1);
+        self.cursors[self.current().slot()].min(last)
+    }
+
+    fn move_cursor(&mut self, to: isize) {
+        let last = self.visible().len().saturating_sub(1) as isize;
+        let slot = self.current().slot();
+        self.cursors[slot] = to.clamp(0, last.max(0)) as usize;
+    }
+
+    pub fn selected(&self) -> Selected<'_> {
+        let Some(at) = self.visible().get(self.cursor()).copied() else {
+            return Selected::None;
+        };
+        match self.current() {
+            Tab::Drift => self
+                .snapshot
+                .drift
+                .as_ref()
+                .and_then(|drift| drift.rows.get(at))
+                .map_or(Selected::None, Selected::Drift),
+            Tab::Changes => self
+                .snapshot
+                .changes
+                .as_ref()
+                .and_then(|rows| rows.get(at))
+                .map_or(Selected::None, Selected::Change),
+            Tab::Mappings => self
+                .snapshot
+                .mappings
+                .get(at)
+                .map_or(Selected::None, Selected::Mapping),
+            Tab::Config => Selected::None,
+        }
+    }
+
+    /// The two sides whose difference the selected row shows, the side that
+    /// would be overwritten first, and what the difference is called.
+    pub fn diff_sides(&self) -> Option<(Option<String>, Option<String>, String)> {
+        match self.selected() {
+            Selected::Change(row) => {
+                let change = &row.change;
+                let old = (change.kind != Kind::Added).then(|| change.dest.clone());
+                let new = (change.kind != Kind::Removed).then(|| change.src.clone());
+                Some((
+                    old,
+                    new,
+                    format!("{} would change", self.snapshot.direction.word()),
+                ))
+            }
+            Selected::Drift(row) => {
+                let present = |path: &String, there: bool| there.then(|| path.clone());
+                let local = present(&row.local, row.can(Direction::Push));
+                let remote = present(&row.remote, row.can(Direction::Pull));
+                Some(match row.lean {
+                    Lean::Pull => (local, remote, "pull would change".to_string()),
+                    _ => (remote, local, "push would change".to_string()),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The content difference of the selected row, read once and kept until
+    /// the next snapshot.
+    pub fn diff(&mut self) -> Option<(&FileDiff, String)> {
+        let (old, new, title) = self.diff_sides()?;
+        let key = (
+            old.clone().unwrap_or_default(),
+            new.clone().unwrap_or_default(),
+        );
+        let diff = self
+            .diffs
+            .entry(key)
+            .or_insert_with(|| textdiff::file_diff(old.as_deref(), new.as_deref(), 3));
+        Some((diff, title))
+    }
+
+    fn tick_key(&self) -> Option<String> {
+        match self.selected() {
+            Selected::Change(row) => Some(row.change.dest.clone()),
+            Selected::Drift(row) => Some(row.local.clone()),
+            _ => None,
+        }
+    }
+
+    fn changes_chosen(&self, all: bool) -> Vec<&Row> {
+        let rows = self.snapshot.changes.iter().flatten();
+        if all {
+            return rows.collect();
+        }
+        let ticked: Vec<&Row> = rows
+            .filter(|row| self.ticked.contains(&row.change.dest))
+            .collect();
+        match (ticked.is_empty(), self.selected()) {
+            (true, Selected::Change(row)) => vec![row],
+            _ => ticked,
+        }
+    }
+
+    fn drift_chosen(&self, all: bool) -> Vec<&DriftRow> {
+        let rows = self
+            .snapshot
+            .drift
+            .iter()
+            .flat_map(|drift| drift.rows.iter());
+        if all {
+            return rows.collect();
+        }
+        let ticked: Vec<&DriftRow> = rows
+            .filter(|row| self.ticked.contains(&row.local))
+            .collect();
+        match (ticked.is_empty(), self.selected()) {
+            (true, Selected::Drift(row)) => vec![row],
+            _ => ticked,
+        }
+    }
+
+    fn confirm(&mut self, requests: Vec<Request>, skipped: usize) {
+        let requests: Vec<Request> = requests
+            .into_iter()
+            .filter(|request| !request.rows.is_empty())
+            .collect();
+        if requests.is_empty() {
+            let why = if skipped > 0 {
+                "no lean here — choose p or l"
+            } else {
+                "nothing to apply here"
+            };
+            self.notify(Level::Info, why);
+            return;
+        }
+        let mut sentence = requests
+            .iter()
+            .map(|request| {
+                let files = request.rows.len();
+                let whither = match request.direction {
+                    Direction::Push => "to the mirror",
+                    Direction::Pull => "onto this machine",
+                };
+                format!(
+                    "{} {files} file{} {whither}",
+                    request.direction.word(),
+                    plan::plural(files)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        if skipped > 0 {
+            sentence.push_str(&format!(", leaving {skipped} with no direction"));
+        }
+        self.mode = Mode::Confirm { requests, sentence };
+    }
+
+    /// The run's rows in the run's direction, or turned around.
+    fn apply_changes(&mut self, all: bool, turn_around: bool) {
+        let direction = self.snapshot.direction;
+        let chosen = self.changes_chosen(all);
+        let (rows, direction): (Vec<Row>, Direction) = if turn_around {
+            let rows = chosen
+                .iter()
+                .filter_map(|row| reversed(row, self.snapshot.owner(row)?))
+                .collect();
+            (rows, direction.reversed())
+        } else {
+            (chosen.into_iter().cloned().collect(), direction)
+        };
+        if rows.is_empty() && turn_around {
+            self.notify(Level::Info, "source-only file — nothing to take");
+            return;
+        }
+        self.confirm(
+            vec![Request {
+                direction,
+                rows,
+                two_way: false,
+            }],
+            0,
+        );
+    }
+
+    /// Drift rows each in the direction they lean, or all in the one given.
+    fn apply_drift(&mut self, all: bool, forced: Option<Direction>) {
+        let chosen = self.drift_chosen(all);
+        let mut skipped = 0;
+        let mut requests: Vec<Request> = [Direction::Push, Direction::Pull]
+            .into_iter()
+            .map(|direction| Request {
+                direction,
+                rows: Vec::new(),
+                two_way: true,
+            })
+            .collect();
+        for row in chosen {
+            let direction = match (forced, row.lean) {
+                (Some(direction), _) => Some(direction),
+                (None, Lean::Push) => Some(Direction::Push),
+                (None, Lean::Pull) => Some(Direction::Pull),
+                (None, _) => None,
+            };
+            match direction.and_then(|direction| Some((direction, directed(row, direction)?))) {
+                Some((Direction::Push, change)) => requests[0].rows.push(change),
+                Some((Direction::Pull, change)) => requests[1].rows.push(change),
+                None => skipped += 1,
+            }
+        }
+        self.confirm(requests, skipped);
+    }
+
+    pub fn on_key(&mut self, key: KeyEvent) -> Option<Effect> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Some(Effect::Quit);
+        }
+        let pending_g = std::mem::take(&mut self.pending_g);
+
+        if let Mode::Confirm { requests, .. } = &self.mode {
+            let effect = (key.code == KeyCode::Char('y')).then(|| Effect::Apply(requests.clone()));
+            if effect.is_none() {
+                self.notify(Level::Info, "cancelled — nothing was written");
+            }
+            self.mode = Mode::List;
+            return effect;
+        }
+        if self.search.active {
+            match key.code {
+                KeyCode::Esc => self.search.cancel(),
+                KeyCode::Enter => self.search.apply(),
+                KeyCode::Backspace => self.search.backspace(),
+                KeyCode::Char(c) => self.search.input(c),
+                _ => {}
+            }
+            self.move_cursor(0);
+            return None;
+        }
+        if self.mode == Mode::Keys {
+            self.mode = Mode::List;
+            return None;
+        }
+        if let Mode::Describe { scroll } = self.mode {
+            let scroll = scroll as isize;
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') | KeyCode::Enter => {
+                    self.mode = Mode::List;
+                }
+                KeyCode::Char('j') | KeyCode::Down => self.scroll_to(scroll + 1),
+                KeyCode::Char('k') | KeyCode::Up => self.scroll_to(scroll - 1),
+                KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_to(scroll + 15),
+                KeyCode::PageUp => self.scroll_to(scroll - 15),
+                KeyCode::Char('g') => self.scroll_to(0),
+                KeyCode::Char('G') => self.scroll_to(isize::MAX),
+                KeyCode::Char('J') => {
+                    self.move_cursor(self.cursor() as isize + 1);
+                    self.scroll_to(0);
+                }
+                KeyCode::Char('K') => {
+                    self.move_cursor(self.cursor() as isize - 1);
+                    self.scroll_to(0);
+                }
+                KeyCode::Char('?') => self.mode = Mode::Keys,
+                _ => {}
+            }
+            return None;
+        }
+
+        let cursor = self.cursor() as isize;
+        match key.code {
+            KeyCode::Char('q') => return Some(Effect::Quit),
+            KeyCode::Esc => {
+                if self.notification.take().is_none() && !self.search.is_empty() {
+                    self.search.cancel();
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.move_cursor(cursor + 1),
+            KeyCode::Char('k') | KeyCode::Up => self.move_cursor(cursor - 1),
+            KeyCode::PageDown => self.move_cursor(cursor + 15),
+            KeyCode::PageUp => self.move_cursor(cursor - 15),
+            KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
+            KeyCode::Home => self.move_cursor(0),
+            KeyCode::Char('g') if pending_g => self.move_cursor(0),
+            KeyCode::Char('g') => self.pending_g = true,
+            KeyCode::Tab => self.tab = (self.tab + 1) % self.tabs.len(),
+            KeyCode::BackTab => self.tab = (self.tab + self.tabs.len() - 1) % self.tabs.len(),
+            KeyCode::Char(digit @ '1'..='4') => {
+                let wanted = digit as usize - '1' as usize;
+                if wanted < self.tabs.len() {
+                    self.tab = wanted;
+                }
+            }
+            KeyCode::Char('/') => self.search.open(),
+            // With a query kept every visible row is a match, so the next
+            // match is the next row, wrapping.
+            KeyCode::Char(step @ ('n' | 'N')) if !self.search.is_empty() => {
+                let rows = self.visible().len() as isize;
+                if rows > 0 {
+                    let by = if step == 'n' { 1 } else { rows - 1 };
+                    self.move_cursor((cursor + by) % rows);
+                }
+            }
+            KeyCode::Char('?') => self.mode = Mode::Keys,
+            KeyCode::Char('v') => self.preview = !self.preview,
+            KeyCode::Char('R') => return Some(Effect::Refresh { fetch: false }),
+            KeyCode::Char('f') => return Some(Effect::Refresh { fetch: true }),
+            KeyCode::Enter | KeyCode::Char('d') => {
+                if !matches!(self.selected(), Selected::None) {
+                    self.mode = Mode::Describe { scroll: 0 };
+                }
+            }
+            KeyCode::Char(' ') => {
+                if let Some(path) = self.tick_key() {
+                    if !self.ticked.remove(&path) {
+                        self.ticked.insert(path);
+                    }
+                    self.move_cursor(cursor + 1);
+                }
+            }
+            KeyCode::Char(action @ ('a' | 'A' | 'r' | 'p' | 'l')) => match (self.current(), action)
+            {
+                (Tab::Changes, 'a') => self.apply_changes(false, false),
+                (Tab::Changes, 'A') => self.apply_changes(true, false),
+                (Tab::Changes, 'r') => self.apply_changes(false, true),
+                (Tab::Drift, 'a') => self.apply_drift(false, None),
+                (Tab::Drift, 'A') => self.apply_drift(true, None),
+                (Tab::Drift, 'p') => self.apply_drift(false, Some(Direction::Push)),
+                (Tab::Drift, 'l') => self.apply_drift(false, Some(Direction::Pull)),
+                _ => {}
+            },
+            _ => {}
+        }
+        None
+    }
+
+    fn scroll_to(&mut self, to: isize) {
+        if let Mode::Describe { scroll } = &mut self.mode {
+            *scroll = to.max(0) as usize;
+        }
+    }
+
+    /// Holds a describe view's scroll inside what it shows.
+    pub fn clamp_scroll(&mut self, lines: usize, height: usize) {
+        if let Mode::Describe { scroll } = &mut self.mode {
+            *scroll = (*scroll).min(lines.saturating_sub(height));
+        }
+    }
+
+    /// The keys the footer names for the view and mode in force, the most
+    /// dispensable last but for `? keys`, which never drops.
+    pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.search.active {
+            return vec![("enter", "keep"), ("esc", "clear")];
+        }
+        match (&self.mode, self.current()) {
+            (Mode::Confirm { .. }, _) => vec![("y", "apply"), ("esc", "cancel")],
+            (Mode::Keys, _) => vec![("esc", "close")],
+            (Mode::Describe { .. }, _) => {
+                vec![
+                    ("j/k", "scroll"),
+                    ("J/K", "next"),
+                    ("esc", "back"),
+                    ("?", "keys"),
+                ]
+            }
+            (Mode::List, Tab::Changes) => vec![
+                ("j/k", "move"),
+                ("a", "apply"),
+                ("space", "tick"),
+                ("enter", "diff"),
+                ("r", "reverse"),
+                ("?", "keys"),
+            ],
+            (Mode::List, Tab::Drift) => vec![
+                ("j/k", "move"),
+                ("a", "sync"),
+                ("p", "push"),
+                ("l", "pull"),
+                ("enter", "diff"),
+                ("?", "keys"),
+            ],
+            (Mode::List, Tab::Mappings) => vec![
+                ("j/k", "move"),
+                ("enter", "detail"),
+                ("/", "filter"),
+                ("tab", "view"),
+                ("?", "keys"),
+            ],
+            (Mode::List, Tab::Config) => {
+                vec![
+                    ("j/k", "move"),
+                    ("/", "filter"),
+                    ("tab", "view"),
+                    ("?", "keys"),
+                ]
+            }
+        }
+    }
+
+    /// The line left in the scrollback when the cockpit closes.
+    pub fn exit_line(&self) -> String {
+        let mut line = self.snapshot.summary();
+        for applied in &self.applied {
+            line.push_str(&format!(" · {applied}"));
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::cockpit::Session;
+    use crate::config::Config;
+    use crate::paths::{self, Env};
+    use crate::plan::Filter;
+    use crate::run::Options;
+    use crate::state::SyncState;
+    use crate::ui::Palette;
+    use std::fs;
+
+    pub(crate) struct World {
+        _dir: tempfile::TempDir,
+        pub root: String,
+    }
+
+    impl World {
+        pub fn new() -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(dir.path())
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            for folder in ["local", "mirror", "home"] {
+                fs::create_dir_all(format!("{root}/{folder}")).unwrap();
+            }
+            World { _dir: dir, root }
+        }
+        pub fn at(&self, rel: &str) -> String {
+            format!("{}/{rel}", self.root)
+        }
+        pub fn write(&self, rel: &str, content: &str) {
+            fs::create_dir_all(paths::dir_name(&self.at(rel))).unwrap();
+            fs::write(self.at(rel), content).unwrap();
+        }
+        pub fn read(&self, rel: &str) -> String {
+            fs::read_to_string(self.at(rel)).unwrap()
+        }
+        pub fn session(&self, command: &str) -> Session {
+            self.write(
+                "dotsync.toml",
+                "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n",
+            );
+            let env = Env::fixed([
+                ("HOME", self.at("home")),
+                ("ROOT", self.root.clone()),
+                ("XDG_DATA_HOME", self.at("data")),
+                ("XDG_STATE_HOME", self.at("state")),
+            ]);
+            let direction = match command {
+                "pull" => Direction::Pull,
+                _ => Direction::Push,
+            };
+            let config = Config::load(&self.at("dotsync.toml"), direction, &env).unwrap();
+            Session {
+                config,
+                command: command.to_string(),
+                direction,
+                options: Options::default(),
+                filter: Filter::default(),
+                palette: Palette::plain(),
+                created: Vec::new(),
+            }
+        }
+        pub fn app(&self, command: &str) -> (Session, App) {
+            let session = self.session(command);
+            let app = App::new(session.snapshot(false).unwrap());
+            (session, app)
+        }
+    }
+
+    pub(crate) fn press(app: &mut App, keys: &str) -> Option<Effect> {
+        let mut last = None;
+        for c in keys.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                '\t' => KeyCode::Tab,
+                '\x1b' => KeyCode::Esc,
+                c => KeyCode::Char(c),
+            };
+            last = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        }
+        last
+    }
+
+    /// Carries out an effect the way the terminal loop does.
+    pub(crate) fn carry_out(session: &Session, app: &mut App, effect: Option<Effect>) {
+        if let Some(Effect::Apply(requests)) = effect {
+            for request in &requests {
+                let report = session.apply(&app.snapshot, request);
+                app.applied.push(report.summary(request.direction));
+            }
+            app.replace(session.snapshot(false).unwrap());
+        }
+    }
+
+    #[test]
+    fn status_opens_on_drift_and_a_run_opens_on_its_changes() {
+        let world = World::new();
+        let (_, status) = world.app("status");
+        let (_, push) = world.app("push");
+        assert_eq!(status.tabs, [Tab::Drift, Tab::Mappings, Tab::Config]);
+        assert_eq!(push.tabs, [Tab::Changes, Tab::Mappings, Tab::Config]);
+    }
+
+    #[test]
+    fn nothing_is_written_until_y_confirms_the_stated_number() {
+        let world = World::new();
+        world.write("local/a", "a");
+        world.write("local/b", "b");
+        let (session, mut app) = world.app("push");
+
+        assert_eq!(press(&mut app, "A"), None);
+        let Mode::Confirm { sentence, .. } = &app.mode else {
+            panic!("an apply waits for a confirmation");
+        };
+        assert_eq!(sentence, "push 2 files to the mirror");
+
+        let declined = press(&mut app, "n");
+        assert_eq!(declined, None);
+        assert!(!fs::exists(world.at("mirror/a")).unwrap());
+
+        press(&mut app, "A");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+        assert_eq!(world.read("mirror/b"), "b");
+        assert_eq!(app.snapshot.changes.as_ref().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn a_applies_the_row_under_the_cursor_and_ticked_rows_when_any_are_ticked() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (session, mut app) = world.app("push");
+
+        press(&mut app, "ja");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+        assert!(fs::exists(world.at("mirror/b")).unwrap());
+        assert!(!fs::exists(world.at("mirror/a")).unwrap());
+
+        press(&mut app, "gg  a");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+        assert!(fs::exists(world.at("mirror/a")).unwrap());
+        assert!(fs::exists(world.at("mirror/c")).unwrap());
+        assert!(app.ticked.is_empty());
+    }
+
+    #[test]
+    fn r_takes_the_destinations_version_of_a_modified_file() {
+        let world = World::new();
+        world.write("local/f", "mine");
+        world.write("mirror/f", "theirs");
+        let (session, mut app) = world.app("push");
+
+        press(&mut app, "r");
+        let Mode::Confirm { sentence, .. } = &app.mode else {
+            panic!("a reverse waits for a confirmation");
+        };
+        assert_eq!(sentence, "pull 1 file onto this machine");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+
+        assert_eq!(world.read("local/f"), "theirs");
+    }
+
+    #[test]
+    fn r_on_a_file_only_the_source_has_is_refused_in_words() {
+        let world = World::new();
+        world.write("local/new", "x");
+        let (_, mut app) = world.app("push");
+        assert_eq!(press(&mut app, "r"), None);
+        assert_eq!(app.mode, Mode::List);
+        assert!(
+            app.notification
+                .as_ref()
+                .is_some_and(|n| n.text == "source-only file — nothing to take")
+        );
+    }
+
+    #[test]
+    fn drift_rows_travel_the_way_they_lean_and_a_row_with_no_lean_waits_for_a_direction() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        world.write("mirror/theirs", "y");
+        world.write("local/both", "one");
+        world.write("mirror/both", "two");
+        let (session, mut app) = world.app("status");
+
+        press(&mut app, "A");
+        let Mode::Confirm { sentence, .. } = &app.mode else {
+            panic!("a sync waits for a confirmation");
+        };
+        assert_eq!(
+            sentence,
+            "push 1 file to the mirror and pull 1 file onto this machine, leaving 1 with no direction"
+        );
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+
+        assert_eq!(world.read("mirror/mine"), "x");
+        assert_eq!(world.read("local/theirs"), "y");
+        assert_eq!(world.read("local/both"), "one");
+
+        press(&mut app, "l");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+        assert_eq!(world.read("local/both"), "two");
+        assert!(app.snapshot.drift.as_ref().unwrap().aligned());
+    }
+
+    #[test]
+    fn a_synced_file_edited_on_one_side_leans_away_from_it_on_the_next_read() {
+        let world = World::new();
+        world.write("local/f", "v1");
+        let (session, mut app) = world.app("status");
+        press(&mut app, "a");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+
+        world.write("mirror/f", "v2 from the other machine");
+        app.replace(session.snapshot(false).unwrap());
+
+        let row = &app.snapshot.drift.as_ref().unwrap().rows[0];
+        assert_eq!(row.lean, Lean::Pull);
+        assert!(
+            SyncState::load(&session.config.state_path())
+                .base(&world.at("local/f"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_filter_narrows_the_view_and_esc_clears_it() {
+        let world = World::new();
+        world.write("local/nvim/init.lua", "x");
+        world.write("local/zsh/zshrc", "x");
+        let (_, mut app) = world.app("push");
+        let all = app.visible().len();
+
+        press(&mut app, "/zsh\n");
+        assert_eq!(app.visible().len(), 2);
+        assert_eq!(app.total(), all);
+        assert!(!app.search.active);
+
+        press(&mut app, "\x1b");
+        assert_eq!(app.visible().len(), all);
+    }
+
+    #[test]
+    fn gg_and_capital_g_jump_to_the_ends_and_tab_moves_between_views() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "G");
+        assert_eq!(app.cursor(), 2);
+        press(&mut app, "gg");
+        assert_eq!(app.cursor(), 0);
+        press(&mut app, "\t");
+        assert_eq!(app.current(), Tab::Mappings);
+        press(&mut app, "3");
+        assert_eq!(app.current(), Tab::Config);
+    }
+
+    #[test]
+    fn enter_describes_the_row_with_its_content_difference_and_esc_returns() {
+        let world = World::new();
+        world.write("local/f", "one\ntwo\n");
+        world.write("mirror/f", "one\n2\n");
+        let (_, mut app) = world.app("push");
+
+        press(&mut app, "\n");
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        let (diff, title) = app.diff().unwrap();
+        assert_eq!((diff.added, diff.removed), (1, 1));
+        assert_eq!(title, "push would change");
+
+        press(&mut app, "\x1b");
+        assert_eq!(app.mode, Mode::List);
+    }
+
+    #[test]
+    fn q_quits_and_the_line_left_behind_says_what_was_seen_and_applied() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (session, mut app) = world.app("push");
+        press(&mut app, "a");
+        let effect = press(&mut app, "y");
+        carry_out(&session, &mut app, effect);
+
+        assert_eq!(press(&mut app, "q"), Some(Effect::Quit));
+        assert_eq!(
+            app.exit_line(),
+            "push: 1 mapping, 1 valid · no differences · pushed 1 file"
+        );
+    }
+
+    #[test]
+    fn the_footer_names_only_keys_that_act_in_the_view_and_ends_on_the_key_list() {
+        let world = World::new();
+        let (_, mut app) = world.app("push");
+        assert!(app.hints().len() <= 6);
+        assert_eq!(app.hints().last(), Some(&("?", "keys")));
+        press(&mut app, "\t");
+        assert!(!app.hints().iter().any(|(_, label)| *label == "apply"));
+    }
+
+    #[test]
+    fn a_refusal_fits_the_floor_so_no_screen_ever_cuts_it() {
+        let world = World::new();
+        world.write("local/new", "x");
+        world.write("local/both", "1");
+        world.write("mirror/both", "2");
+        let (_, mut push) = world.app("push");
+        press(&mut push, "r");
+        let (_, mut status) = world.app("status");
+        press(&mut status, "a");
+        press(&mut status, "\x1b");
+        press(&mut push, "Gan");
+        for app in [&push, &status] {
+            let text = &app.notification.as_ref().expect("a refusal is said").text;
+            assert!(text.chars().count() <= 36, "{text}");
+        }
+    }
+
+    #[test]
+    fn n_and_capital_n_step_through_the_rows_a_kept_filter_matched() {
+        let world = World::new();
+        for name in ["zsh-a", "zsh-b", "other"] {
+            world.write(&format!("local/{name}"), "x");
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "/zsh\n");
+        assert_eq!(app.cursor(), 0);
+        press(&mut app, "n");
+        assert_eq!(app.cursor(), 1);
+        press(&mut app, "n");
+        assert_eq!(app.cursor(), 0);
+        press(&mut app, "N");
+        assert_eq!(app.cursor(), 1);
+    }
+}

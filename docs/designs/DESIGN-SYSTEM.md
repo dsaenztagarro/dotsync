@@ -1,9 +1,10 @@
-# Design system & the Claude Design project
+# Design system
 
-**Not applicable to this repo (yet).**
+dotsync's interface is a terminal one, and it is bound to a design system built for terminals.
 
-dotsync's only user interface is a **terminal TUI** — the full-screen review-and-apply cockpit. Claude Design produces high-fidelity **HTML** canvases bound to a web design system, which does not map to a text/ANSI terminal surface. So there is no Claude Design project binding here, and no HTML design system to conform to.
+- **Shared system:** [`cli-ds`](https://github.com/dsaenztagarro/cli-ds), the layer every terminal client builds on: the palette, the glyphs, the widgets and their rules.
+- **Its widgets as code:** [`cli-ui`](https://github.com/dsaenztagarro/cli-ui), the ratatui crate the cockpit is drawn with.
+- **dotsync's design repository:** [`dotsync-ds`](https://github.com/dsaenztagarro/dotsync-ds), which holds the briefs, the pages Claude Design returns, and the palette additions for the change kinds and the mapping flags.
 
-What replaces it for the TUI is described in `AGENTS.md` → **Design workflow (the TUI cockpit)**: a new or reworked screen starts as a short **design brief** in [`briefs/`](briefs/) with an **ASCII mockup** standing in for the HTML canvas, is built to that brief, and must degrade to the classic line renderer on non-TTY / `--yes` / `--quiet` / piped / CI. The TUI's colors and glyphs come from the user-overridable `[colors]` / `[icons]` config, not a static token set.
-
-If dotsync ever grows a genuine **web** surface (a docs site UI, a hosted dashboard), follow the design handoff in the agent-sdlc `design` plugin (`/design:design-handoff`), which keeps design content in a sibling `dotsync-ds` repository, and record the binding here, and capture the adoption as an [ADR](../architecture/decisions/).
+One file crosses into this repository, the generated token set, vendored by `make design`.
+`AGENTS.md` states the rules a change to the interface follows, and [ADR 0006](../architecture/decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md) records why.
