@@ -10,6 +10,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **The cockpit draws a read in flight and a read that failed.** Reading again, or fetching the mirror's remote, shows *loading* in the panel title's count slot until it returns. A read that fails says so in the panel with its cause and `R retry`, the slot reading *count unknown*; it was an error that closed the screen.
+
 - **`dotsync status` shows where machine and mirror disagree, and which way each file leans.** Every two-way mapping is read in both directions; a file that differs is `push`, `pull`, `conflict` or `differs`, with the reason in words. dotsync tells the sides apart from the content each file had when it last synced it, recorded under `$XDG_STATE_HOME/dotsync/`, and on a machine with no record yet from the mirror's git history: a copy equal to an earlier commit of the mirror's file is behind it. Nothing is guessed, and a difference nothing classifies waits for a person. See [ADR 0008](docs/architecture/decisions/0008-classify-drift-against-the-last-synced-content.md) and [the explainer](docs/architecture/drift.md).
 - **A mirror repository that would make a sync wrong is called out first.** A mirror behind its git upstream, with uncommitted files, or ahead of its upstream gets one line above the rows saying what to do there. `--fetch`, or `f` in the cockpit, asks the remote first.
 - **`dotsync drift`**, the headless twin of that view: one field-ordered line a file and one a repository, `--json`, and an exit code a script can branch on (0 the sides agree, 3 every difference leans, 4 one needs a person).

@@ -49,6 +49,7 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
 - **A row fails to apply** → the others still apply; the tile names the file and the cause, in the failed-read colour, and the next snapshot still lists the row.
 - **A hook fails** → the files were written; the tile says which hook and its error output.
 - **The terminal is narrower than the floor or a few rows tall** → nothing reflows further and the frame is clipped; no size panics.
+- **A read fails after the cockpit is open** (a folder that became unreadable, say) → the panel says so with the cause and `R retry`, its title's count slot reading *count unknown*; it is never drawn as an empty list. While a read is in flight the slot reads *loading*.
 - **A file changes while the cockpit is open** → the snapshot is as of the last read; `R` reads again, and every apply ends in a fresh read.
 
 ## See also

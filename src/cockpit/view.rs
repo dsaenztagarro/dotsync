@@ -95,7 +95,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         );
         return;
     }
-    let pane = app.preview && described.is_some();
+    let pane = app.preview && described.is_some() && !app.loading && app.failure.is_none();
     let (list_area, pane_area) = split(body, pane, list_height(app));
     render_list(frame, list_area, app, palette);
     if let Some(pane_area) = pane_area {
@@ -278,6 +278,26 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let focus = if overlaid { Focus::Idle } else { Focus::Held };
     let title = title_with_query(&base, &app.search);
     let mut block = panel(title.clone(), focus, palette);
+
+    // The count slot never lies: a read in flight and a read that failed
+    // have counted nothing, so neither shows a number or the rows of the
+    // read before.
+    let outcome = if app.loading {
+        Some(("loading".to_string(), PanelState::Loading))
+    } else {
+        app.failure.clone().map(|failure| {
+            let glyph = palette.glyph(crate::ui::tokens::GLYPH_LEVEL_ERROR);
+            (
+                format!("{glyph} count unknown"),
+                PanelState::Failed(failure),
+            )
+        })
+    };
+    if let Some((slot, state)) = outcome {
+        let title = format!("{} · {slot}", app.current().word());
+        render_panel_state(frame, area, panel(title, focus, palette), &state, palette);
+        return;
+    }
 
     let caveats = shown_caveats(app);
     if visible.is_empty() && caveats.is_empty() {
@@ -1438,5 +1458,29 @@ mod tests {
             }
         }
         assert!(painted, "a depth that paints differs from plain in colour");
+    }
+
+    #[test]
+    fn a_read_in_flight_says_loading_in_the_count_slot_and_shows_no_rows() {
+        let (_world, mut app) = pending_push();
+        app.loading = true;
+        let text = screen(&mut app, 100, 20);
+        assert!(text.contains(" changes · loading "), "{text}");
+        assert!(text.contains("loading…"), "{text}");
+        assert!(!text.contains("[ ]"), "{text}");
+    }
+
+    #[test]
+    fn a_read_that_failed_names_its_cause_and_its_retry_key_and_is_never_an_empty_list() {
+        let (_world, mut app) = pending_push();
+        app.fail("mirror/nvim: Permission denied");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        let text = lines.join("\n");
+        assert!(text.contains(" changes · x count unknown "), "{text}");
+        assert!(text.contains("✖ couldn't read the two sides"), "{text}");
+        assert!(text.contains("mirror/nvim: Permission denied"), "{text}");
+        assert!(!text.contains("everything is in sync"), "{text}");
+        assert!(!text.contains("changes · 0"), "{text}");
+        assert!(lines[19].contains(" R  retry"), "{}", lines[19]);
     }
 }

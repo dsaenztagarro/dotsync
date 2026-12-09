@@ -53,15 +53,22 @@ fn event_loop(terminal: &mut DefaultTerminal, session: &Session, app: &mut App) 
             Some(Effect::Quit) => return Ok(()),
             Some(Effect::Apply(requests)) => apply(session, app, &requests)?,
             Some(Effect::Refresh { fetch }) => {
-                app.replace(session.snapshot(fetch)?);
-                app.notify(
-                    Level::Info,
-                    if fetch {
-                        "fetched and read again"
-                    } else {
-                        "read again"
-                    },
-                );
+                app.loading = true;
+                terminal.draw(|frame| view::render(frame, app, &session.palette))?;
+                match session.snapshot(fetch) {
+                    Ok(snapshot) => {
+                        app.replace(snapshot);
+                        app.notify(
+                            Level::Info,
+                            if fetch {
+                                "fetched and read again"
+                            } else {
+                                "read again"
+                            },
+                        );
+                    }
+                    Err(error) => app.fail(error.to_string()),
+                }
             }
             None => {}
         }
@@ -90,7 +97,10 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
             ));
         }
     }
-    app.replace(session.snapshot(false)?);
+    match session.snapshot(false) {
+        Ok(snapshot) => app.replace(snapshot),
+        Err(error) => app.fail(error.to_string()),
+    }
     app.notify(level, said.join(" · "));
     Ok(())
 }
