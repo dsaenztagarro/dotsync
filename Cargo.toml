@@ -13,7 +13,7 @@ clap = { version = "4.5", features = ["derive"] }
 # The widgets every terminal client of the design system shares, painted
 # through `cli_ui::Theme`. Pinned by revision: the repository is private and
 # unpublished.
-cli-ui = { git = "ssh://git@github.com/dsaenztagarro/cli-ui.git", rev = "b26f78b" }
+cli-ui = { git = "ssh://git@github.com/dsaenztagarro/cli-ui.git", rev = "1d665d9" }
 # The local time a backup folder is named for.
 jiff = "0.2"
 # Recursive native file events for `dotsync watch`.
