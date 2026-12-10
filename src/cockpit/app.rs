@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use cli_ui::{Level, Notification, PanelFailure, SearchBox};
+use cli_ui::{Hint, Level, Notification, PanelFailure, SearchBox};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Direction;
@@ -624,60 +624,58 @@ impl App {
         }
     }
 
-    /// The keys the footer names for the view and mode in force, the most
-    /// dispensable last but for `? keys`, which never drops.
-    pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+    /// The keys the footer names for the view and mode in force, at most six,
+    /// motion first and the key list last; neither of those ever leaves.
+    pub fn hints(&self) -> Vec<Hint<'static>> {
+        const MOVE: Hint = Hint::fixed("j/k", "move");
+        const KEYS: Hint = Hint::fixed("?", "keys");
+        const QUIT: Hint = Hint::fixed("q", "quit");
         if self.loading {
-            return vec![("q", "quit")];
+            return vec![QUIT];
         }
         if self.failure.is_some() {
-            return vec![("R", "retry"), ("q", "quit")];
-        }
-        if self.search.active {
-            return vec![("enter", "keep"), ("esc", "clear")];
+            return vec![Hint::fixed("R", "retry"), QUIT];
         }
         match (&self.mode, self.current()) {
-            (Mode::Confirm { .. }, _) => vec![("y", "apply"), ("esc", "cancel")],
-            (Mode::Keys, _) => vec![("esc", "close")],
-            (Mode::Describe { .. }, _) => {
-                vec![
-                    ("j/k", "scroll"),
-                    ("J/K", "next"),
-                    ("esc", "back"),
-                    ("?", "keys"),
-                ]
+            (Mode::Confirm { .. }, _) => {
+                vec![Hint::fixed("y", "apply"), Hint::fixed("esc", "cancel")]
             }
+            (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
+            (Mode::Describe { .. }, _) => vec![
+                Hint::fixed("j/k", "scroll"),
+                Hint::ranked("J/K", "next", "next", 1),
+                Hint::fixed("esc", "back"),
+                KEYS,
+            ],
             (Mode::List, Tab::Changes) => vec![
-                ("j/k", "move"),
-                ("a", "apply"),
-                ("space", "tick"),
-                ("enter", "diff"),
-                ("r", "reverse"),
-                ("?", "keys"),
+                MOVE,
+                Hint::ranked("a", "apply", "do", 4),
+                Hint::ranked("space", "tick", "tick", 3),
+                Hint::ranked("enter", "diff", "diff", 2),
+                Hint::ranked("r", "reverse", "back", 1),
+                KEYS,
             ],
             (Mode::List, Tab::Drift) => vec![
-                ("j/k", "move"),
-                ("a", "sync"),
-                ("p", "push"),
-                ("l", "pull"),
-                ("enter", "diff"),
-                ("?", "keys"),
+                MOVE,
+                Hint::ranked("a", "sync", "sync", 4),
+                Hint::ranked("p", "push", "push", 3),
+                Hint::ranked("l", "pull", "pull", 2),
+                Hint::ranked("enter", "diff", "diff", 1),
+                KEYS,
             ],
             (Mode::List, Tab::Mappings) => vec![
-                ("j/k", "move"),
-                ("enter", "detail"),
-                ("/", "filter"),
-                ("tab", "view"),
-                ("?", "keys"),
+                MOVE,
+                Hint::ranked("enter", "detail", "info", 3),
+                Hint::ranked("/", "filter", "find", 2),
+                Hint::ranked("tab", "view", "view", 1),
+                KEYS,
             ],
-            (Mode::List, Tab::Config) => {
-                vec![
-                    ("j/k", "move"),
-                    ("/", "filter"),
-                    ("tab", "view"),
-                    ("?", "keys"),
-                ]
-            }
+            (Mode::List, Tab::Config) => vec![
+                MOVE,
+                Hint::ranked("/", "filter", "find", 2),
+                Hint::ranked("tab", "view", "view", 1),
+                KEYS,
+            ],
         }
     }
 
@@ -1000,9 +998,10 @@ pub(crate) mod tests {
         let world = World::new();
         let (_, mut app) = world.app("push");
         assert!(app.hints().len() <= 6);
-        assert_eq!(app.hints().last(), Some(&("?", "keys")));
+        assert_eq!(app.hints().last(), Some(&Hint::fixed("?", "keys")));
+        assert_eq!(app.hints().first().and_then(|hint| hint.rank), None);
         press(&mut app, "\t");
-        assert!(!app.hints().iter().any(|(_, label)| *label == "apply"));
+        assert!(!app.hints().iter().any(|hint| hint.label == "apply"));
     }
 
     #[test]

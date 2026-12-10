@@ -248,7 +248,7 @@ dotsync  ›  status    ~/Code/dotfiles/dotsync/dotsync.mbp.toml          1 push
 ┃                                                                  ┃│ set number                             │
 ┃                                                                  ┃│+set relativenumber                     │
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
- j/k  move  ·   a  sync  ·   p  push  ·   l  pull  ·   enter  diff  ·   ?  keys
+  j/k   move       a    sync       p    push       l    pull     enter  diff       ?    keys
 ```
 
 **The frame** is one header row, a body of bordered panels and one footer row. The header names the command and the configuration file, and carries counts that stand on every view: the changes by kind, or how many files lean each way, and how many mappings are invalid.
