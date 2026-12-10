@@ -1480,7 +1480,7 @@ mod tests {
         app.loading = true;
         let text = screen(&mut app, 100, 20);
         assert!(text.contains(" changes · loading "), "{text}");
-        assert!(text.contains("loading…"), "{text}");
+        assert!(text.contains("⠋ loading…"), "{text}");
         assert!(!text.contains("[ ]"), "{text}");
     }
 
