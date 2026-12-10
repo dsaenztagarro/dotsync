@@ -217,6 +217,11 @@ fn fit_hints(
 /// follows the title on the border row, in secondary text, and gives way
 /// whole when the row cannot hold it.
 fn draw_meta(frame: &mut Frame, area: Rect, title: &str, app: &App, palette: &Palette) {
+    draw_title_meta(frame, area, title, &views_meta(app), palette.muted());
+}
+
+/// The views as peers, the one shown in capitals.
+fn views_meta(app: &App) -> String {
     let words: Vec<String> = app
         .tabs
         .iter()
@@ -229,13 +234,18 @@ fn draw_meta(frame: &mut Frame, area: Rect, title: &str, app: &App, palette: &Pa
             }
         })
         .collect();
-    let meta = format!("· {} ", words.join(" · "));
+    words.join(" · ")
+}
+
+/// What follows a panel's name on its title row, after the separator.
+fn draw_title_meta(frame: &mut Frame, area: Rect, title: &str, meta: &str, style: Style) {
+    let meta = format!("· {meta} ");
     let lead = 1 + width(title) + 2;
     if lead + width(&meta) + 1 > area.width as usize || area.height == 0 {
         return;
     }
     frame.render_widget(
-        Paragraph::new(Line::styled(meta.clone(), palette.muted())),
+        Paragraph::new(Line::styled(meta.clone(), style)),
         Rect {
             x: area.x + lead as u16,
             y: area.y,
@@ -283,19 +293,23 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     // have counted nothing, so neither shows a number or the rows of the
     // read before.
     let outcome = if app.loading {
-        Some(("loading".to_string(), PanelState::Loading))
+        Some(("loading".to_string(), palette.muted(), PanelState::Loading))
     } else {
         app.failure.clone().map(|failure| {
             let glyph = palette.glyph(crate::ui::tokens::GLYPH_LEVEL_ERROR);
             (
                 format!("{glyph} count unknown"),
+                palette.style(crate::ui::tokens::ERROR),
                 PanelState::Failed(failure),
             )
         })
     };
-    if let Some((slot, state)) = outcome {
-        let title = format!("{} · {slot}", app.current().word());
-        render_panel_state(frame, area, panel(title, focus, palette), &state, palette);
+    if let Some((slot, style, state)) = outcome {
+        // The name alone is the title; the outcome is its meta, which never
+        // gives way to the views.
+        let name = app.current().word();
+        render_panel_state(frame, area, panel(name, focus, palette), &state, palette);
+        draw_title_meta(frame, area, name, &slot, style);
         return;
     }
 
@@ -1482,5 +1496,23 @@ mod tests {
         assert!(!text.contains("everything is in sync"), "{text}");
         assert!(!text.contains("changes · 0"), "{text}");
         assert!(lines[19].contains(" R  retry"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn an_outcome_in_the_count_slot_is_the_titles_meta_in_its_own_colour() {
+        let (_world, mut app) = pending_push();
+        let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
+        app.fail("mirror: Permission denied");
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut app, &palette))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..40)
+            .map(|x| buffer[(x, 1)].symbol().to_string())
+            .collect();
+        assert!(row.starts_with("┏ changes · x count unknown ━"), "{row}");
+        assert_eq!(buffer[(2, 1)].fg, cli_ui::Theme::accent(&palette));
+        assert_eq!(buffer[(12, 1)].fg, cli_ui::Theme::error(&palette));
     }
 }

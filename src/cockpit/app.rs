@@ -627,6 +627,9 @@ impl App {
     /// The keys the footer names for the view and mode in force, the most
     /// dispensable last but for `? keys`, which never drops.
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.loading {
+            return vec![("q", "quit")];
+        }
         if self.failure.is_some() {
             return vec![("R", "retry"), ("q", "quit")];
         }
