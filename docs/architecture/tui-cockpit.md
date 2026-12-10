@@ -38,7 +38,7 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
 
 **Applying** is `space` to tick, `a` for the ticked rows or the one under the cursor, `A` for all. In Changes `r` sends a row against the run's direction; in Drift `p` and `l` send it as a push or a pull, and `a` sends each row the way it leans. Every apply opens a confirmation that states how many files go which way, and only `y` proceeds.
 
-**The layout** is solved each frame from the content and the width. In the mappings table a field gives way whole, in a fixed order, before a path is cut: the change counts, then the destination, then the flag gutter. A path is cut in its middle, keeping more of its tail. Footer hints give way whole too, and the key list never does.
+**The layout** is solved each frame from the content and the width. In the mappings table a field gives way whole, in a fixed order, before a path is cut: the change counts, then the destination, then the flag gutter. A path is cut in its middle, keeping more of its tail. The footer is fixed slots of equal width: all of them shorten together, to short labels and then to keys alone, and past that hints leave whole by rank; motion and the key list never leave.
 
 **Colour and glyphs.** The depth is decided once: a terminal, `NO_COLOR` unset, then `COLORTERM` before `TERM`. A terminal that claims neither truecolor nor 256 colours gets none, never the sixteen ANSI slots. The glyph set is the person's setting. The person's `[colors]` and `[icons]` apply on top of the tokens, and nowhere else.
 

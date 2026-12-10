@@ -7,7 +7,7 @@ use cli_ui::blocking::render_blocking;
 use cli_ui::panel::render_panel_state;
 use cli_ui::search::{highlight, search_hints, title_with_query};
 use cli_ui::{
-    Blocking, Chrome, Focus, PanelState, Recovery, Styles, bordered, footer_hints, pill,
+    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, bordered, footer_slots, pill,
     render_chrome, truncate,
 };
 use ratatui::Frame;
@@ -63,7 +63,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let hints = if app.search.active {
         search_hints(palette)
     } else {
-        fit_hints(&app.hints(), area.width as usize, palette)
+        footer_slots(&app.hints(), area.width as usize, palette)
     };
 
     let body = render_chrome(
@@ -193,24 +193,6 @@ fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
         ));
     }
     spans
-}
-
-/// The hints that fit in `max` cells. Hints give way whole, the most
-/// dispensable first, and the key list never does.
-fn fit_hints(
-    hints: &[(&'static str, &'static str)],
-    max: usize,
-    palette: &Palette,
-) -> Line<'static> {
-    let mut kept = hints.to_vec();
-    loop {
-        let line = footer_hints(&kept, palette);
-        if line.width() <= max || kept.len() <= 1 {
-            return line;
-        }
-        let drop = kept.len().saturating_sub(2);
-        kept.remove(drop);
-    }
 }
 
 /// The panel's meta: the views as peers, the one shown in capitals. It
@@ -1082,7 +1064,11 @@ pub fn render_blocking_error(frame: &mut Frame, error: &ConfigError, palette: &P
             context: None,
             trailing: None,
             notification: None,
-            hints: footer_hints(&[("q", "quit")], palette),
+            hints: footer_slots(
+                &[Hint::fixed("q", "quit")],
+                frame.area().width as usize,
+                palette,
+            ),
         },
         palette,
     );
@@ -1133,8 +1119,8 @@ mod tests {
         assert!(lines[0].starts_with("dotsync  ›  push"), "{}", lines[0]);
         assert!(lines[0].ends_with("+1 ~1"), "{}", lines[0]);
         assert!(lines[1].starts_with('┏'), "{}", lines[1]);
-        assert!(lines[19].contains(" j/k  move"), "{}", lines[19]);
-        assert!(lines[19].contains(" ?  keys"), "{}", lines[19]);
+        assert!(lines[19].starts_with("  j/k   move    "), "{}", lines[19]);
+        assert!(lines[19].contains("   ?    keys"), "{}", lines[19]);
     }
 
     #[test]
@@ -1205,7 +1191,7 @@ mod tests {
         );
         assert!(lines[1].contains(" 2 of 2 "), "{}", lines[1]);
         assert!(!lines.join("\n").contains("changes · 2"));
-        assert!(lines[19].contains("esc  back"), "{}", lines[19]);
+        assert!(lines[19].contains("  esc   back"), "{}", lines[19]);
     }
 
     #[test]
@@ -1248,7 +1234,7 @@ mod tests {
             text.contains("[ ] pull     $ROOT/local/theirs  only in the mirror"),
             "{text}"
         );
-        assert!(lines[19].contains(" p  push") && lines[19].contains(" l  pull"));
+        assert!(lines[19].contains("   p    push") && lines[19].contains("   l    pull"));
     }
 
     #[test]
@@ -1259,7 +1245,7 @@ mod tests {
         let text = lines.join("\n");
         assert!(text.contains("push 2 files to the mirror?"), "{text}");
         assert!(text.contains("nothing is written until y"), "{text}");
-        assert!(lines[19].contains(" y  apply"), "{}", lines[19]);
+        assert!(lines[19].contains("   y    apply"), "{}", lines[19]);
     }
 
     #[test]
@@ -1303,7 +1289,10 @@ mod tests {
             lines.join("\n").contains("…"),
             "a long path is cut in its middle"
         );
-        assert!(lines[11].contains(" ?  keys"), "{}", lines[11]);
+        assert_eq!(
+            lines[11], "  j/k      a     space   enter     ?",
+            "the lowest rank left"
+        );
         assert!(lines.iter().all(|line| width(line) <= 40));
     }
 
@@ -1495,7 +1484,7 @@ mod tests {
         assert!(text.contains("mirror/nvim: Permission denied"), "{text}");
         assert!(!text.contains("everything is in sync"), "{text}");
         assert!(!text.contains("changes · 0"), "{text}");
-        assert!(lines[19].contains(" R  retry"), "{}", lines[19]);
+        assert!(lines[19].contains("   R    retry"), "{}", lines[19]);
     }
 
     #[test]
@@ -1514,5 +1503,22 @@ mod tests {
         assert!(row.starts_with("┏ changes · x count unknown ━"), "{row}");
         assert_eq!(buffer[(2, 1)].fg, cli_ui::Theme::accent(&palette));
         assert_eq!(buffer[(12, 1)].fg, cli_ui::Theme::error(&palette));
+    }
+
+    #[test]
+    fn the_footer_is_equal_slots_that_shorten_together_then_lose_hints_by_rank() {
+        let (_world, mut app) = pending_push();
+        let full = draw(&mut app, &Palette::plain(), 100, 20);
+        assert_eq!(
+            full[19],
+            "  j/k   move       a    apply    space  tick     enter  diff       r    reverse    ?    keys"
+        );
+        let short = draw(&mut app, &Palette::plain(), 80, 20);
+        assert_eq!(
+            short[19],
+            "  j/k   move   a    do   space  tick enter  diff   r    back   ?    keys"
+        );
+        let keys = draw(&mut app, &Palette::plain(), 50, 20);
+        assert_eq!(keys[19], "  j/k      a     space   enter     r       ?");
     }
 }
