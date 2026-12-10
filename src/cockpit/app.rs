@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use cli_ui::{Level, Notification, SearchBox};
+use cli_ui::{Level, Notification, PanelFailure, SearchBox};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Direction;
@@ -91,6 +91,12 @@ pub struct App {
     /// Whether the pane that follows the cursor is drawn.
     pub preview: bool,
     pub notification: Option<Notification>,
+    /// A read is in flight: the views show that, never the last read's rows
+    /// as though they were current.
+    pub loading: bool,
+    /// The last read failed, with why and the key that tries again. The
+    /// views show this instead of rows, never an empty list.
+    pub failure: Option<PanelFailure>,
     /// Bumped with each notification, so the loop can time the newest.
     pub notified: u64,
     /// What this session applied, for the line left behind on exit.
@@ -119,6 +125,8 @@ impl App {
             mode: Mode::List,
             preview: true,
             notification: None,
+            loading: false,
+            failure: None,
             notified: 0,
             applied: Vec::new(),
             pending_g: false,
@@ -135,10 +143,24 @@ impl App {
         self.notified += 1;
     }
 
+    /// The read that should have replaced the snapshot failed.
+    pub fn fail(&mut self, reason: impl Into<String>) {
+        self.loading = false;
+        self.mode = Mode::List;
+        self.failure = Some(PanelFailure {
+            headline: "couldn't read the two sides".to_string(),
+            reason: reason.into(),
+            retry_key: "R",
+            cached: false,
+        });
+    }
+
     /// A fresh read replaces the old one; the cursor stays where it was and a
     /// tick survives only while its row does.
     pub fn replace(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
+        self.loading = false;
+        self.failure = None;
         self.diffs.clear();
         let alive: BTreeSet<String> = self
             .snapshot
@@ -605,6 +627,9 @@ impl App {
     /// The keys the footer names for the view and mode in force, the most
     /// dispensable last but for `? keys`, which never drops.
     pub fn hints(&self) -> Vec<(&'static str, &'static str)> {
+        if self.failure.is_some() {
+            return vec![("R", "retry"), ("q", "quit")];
+        }
         if self.search.active {
             return vec![("enter", "keep"), ("esc", "clear")];
         }
