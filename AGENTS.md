@@ -68,7 +68,7 @@ Key modules under `src/`:
 - `run`, `render`, `watch`: the plain line face and the watch daemon.
 - `outcome`: the labelled block a verb leaves on a terminal when it stops or finishes with no list to show.
 - `ui`: the generated token module, the palette, and dotsync's own components (`ui::INVENTORY`).
-- `cockpit`: the session and snapshot, the app's pure state, the views, the terminal loop.
+- `cockpit`: the session and snapshot, the app's pure state, the views, the terminal loop, and the watch screen.
 - `cli`: clap, the TTY gate that picks the renderer, the headless verbs and their exit codes.
 
 **Parity harness:** `script/parity.sh` runs an older dotsync and this checkout against the same fixtures and diffs the output and the trees each leaves.

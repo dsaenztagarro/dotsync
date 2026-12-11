@@ -7,6 +7,7 @@
 pub mod app;
 pub mod term;
 pub mod view;
+pub mod watch;
 
 use crate::config::{Config, Direction, self_references};
 use crate::drift::{self, Drift, DriftRow};

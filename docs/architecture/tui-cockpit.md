@@ -36,6 +36,8 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
 
 **The detail panel** follows the cursor with the row's path, its kind or its lean and what that lean means, the mapping it belongs to and, for a file, the unified diff of what would change, each behind a label in secondary text. It sits beside the list on a wide terminal and below it on a tall one, where each panel is as tall as its rows and the list keeps at least half the body when both cannot fit. `d` closes it. It is not drawn on a short terminal, where `enter` replaces the body with the same detail and the two files the row stands for, scrollable.
 
+**The watch** is a second screen over the same frame. `watch::Listening` owns the watchers and reports each thing it saw or did as a value; the plain stream prints a line for each and the screen records them in a log, newest first, folding a file copied again right after itself into one counted row. The screen never decides what is copied: it polls the keyboard, asks the listener for the next report with a short patience, and redraws.
+
 **The overlays** are the confirmation and the key list, each centred on the body. The confirmation counts the files going each way and those a lean leaves alone; the key list names the view's own keys first and then what its marks mean. While either is up, or a filter is being typed, the footer names only the keys that leave it.
 
 **Applying** is `space` to tick, `a` for the ticked rows or the one under the cursor, `A` for all. In Changes `r` sends a row against the run's direction; in Drift `p` and `l` send it as a push or a pull, and `a` sends each row the way it leans. Every apply opens a confirmation that states how many files go which way, and only `y` proceeds.

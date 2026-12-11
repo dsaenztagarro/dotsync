@@ -10,6 +10,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **`dotsync watch` is a screen on an interactive terminal.** What it copied and when, newest first, with a removal saying the mirror's copy was kept and an error staying in view; beside it, the mappings it listens to and how many it could not watch. Stopping it leaves one line saying what it did over how long, then every error. A pipe, `--quiet` and `--no-tui` get the plain stream, unchanged.
+
 - **`dotsync mappings`**, the headless twin of the Mappings view: one line a mapping with its flags, scope, path and destination, and `--json`.
 
 - **On a terminal, a configuration that cannot be used and `dotsync setup` answer in a labelled block.** A headline behind the level's glyph, then the file looked at, every file read on the way with the one that failed marked, the problem, the lines of the file it is about with the place pointed at, the fix, and a closing line saying nothing was changed. A pipe still gets the lines the earlier versions printed.

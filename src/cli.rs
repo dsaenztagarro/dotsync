@@ -364,6 +364,35 @@ fn watch_verb(args: &SyncArgs, env: &Env) -> i32 {
         Ok(config) => config,
         Err(error) => return fail(error),
     };
+    let screen = !args.quiet
+        && tui_enabled(
+            env,
+            io::stdin().is_terminal(),
+            io::stdout().is_terminal(),
+            args.no_tui,
+        );
+    if screen {
+        let mut sink = io::sink();
+        run::ensure_destinations(
+            &config.mappings(),
+            &Options {
+                non_interactive: true,
+                ..options("watch", args)
+            },
+            &mut Logger::new(&mut sink, false),
+            &mut io::empty(),
+        );
+        let palette = palette_for(Some(&config), env, true);
+        return match cockpit::watch::run(&config, &palette) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                EXIT_OK
+            }
+            Err(error) => fail(error),
+        };
+    }
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut log = Logger::new(&mut out, colour_on(env, io::stdout().is_terminal()));

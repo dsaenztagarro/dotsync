@@ -42,7 +42,7 @@ const LABEL: usize = 9;
 
 /// The one container: the shared bordered region with the one cell of
 /// horizontal inset every panel keeps, so its inner width is its own less 4.
-fn panel(title: impl Into<String>, focus: Focus, palette: &Palette) -> Block<'static> {
+pub(super) fn panel(title: impl Into<String>, focus: Focus, palette: &Palette) -> Block<'static> {
     bordered(title, focus, palette).padding(Padding::horizontal(1))
 }
 
@@ -288,7 +288,13 @@ fn views_meta(app: &App) -> String {
 }
 
 /// What follows a panel's name on its title row, after the separator.
-fn draw_title_meta(frame: &mut Frame, area: Rect, title: &str, meta: &str, style: Style) {
+pub(super) fn draw_title_meta(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    meta: &str,
+    style: Style,
+) {
     let meta = format!("· {meta} ");
     let lead = 1 + width(title) + 2;
     if lead + width(&meta) + 1 > area.width as usize || area.height == 0 {

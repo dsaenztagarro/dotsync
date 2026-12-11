@@ -78,7 +78,6 @@ Not there yet:
 
 - **Prebuilt binaries & installers** — a Homebrew tap and archives are planned; for now, build from source (see [Installation](#installation)).
 - **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented.
-- **An interactive surface for `watch`** — the live-sync daemon streams plain lines.
 
 ## Requirements
 
@@ -155,7 +154,7 @@ It reads the **same** configuration earlier versions do — `$DOTSYNC_CONFIG`, e
   dotsync pull --apply [flags]
   ```
 
-- **watch** — Continuously monitor your mapping sources and live-sync changes local -> mirror until interrupted (Ctrl+C). It watches the source side of every valid `[[sync.*]]`/`[[push.mappings]]` mapping plus any `[[watch.mappings]]`, recursing into subdirectories and picking up newly created ones. It supports the same output flags as push/pull and honours `--create-dest` at startup, but never prompts interactively — the daemon loop must not block on input.
+- **watch** — Continuously monitor your mapping sources and live-sync changes local -> mirror until interrupted (Ctrl+C). It watches the source side of every valid `[[sync.*]]`/`[[push.mappings]]` mapping plus any `[[watch.mappings]]`, recursing into subdirectories and picking up newly created ones. It supports the same output flags as push/pull and honours `--create-dest` at startup, but never prompts interactively — the daemon loop must not block on input. On an interactive terminal it is a screen: the events newest first, each with its time and a file copied again right after itself counted on one row, beside the mappings it listens to; `ctrl+c` or `q` stops it and leaves one line saying what it did, then every error. A pipe, `--quiet` and `--no-tui` get the plain stream.
   ```sh
   dotsync watch [flags]
   ```
