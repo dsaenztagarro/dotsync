@@ -10,6 +10,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **On a terminal, a configuration that cannot be used and `dotsync setup` answer in a labelled block.** A headline behind the level's glyph, then the file looked at, every file read on the way with the one that failed marked, the problem and what to do next, and a closing line saying nothing was changed. A pipe still gets the lines the earlier versions printed.
+
 - **The footer is fixed slots.** Every key hint takes a slot of equal width, a centred key cap and then its label, with no separator, so the keys stand in the same columns on every view. As the terminal narrows all slots shorten together, to short labels and then to keys alone, and past that hints leave whole by rank; motion and `? keys` never leave.
 
 - **The cockpit draws a read in flight and a read that failed.** Reading again, or fetching the mirror's remote, shows *loading* in the panel title's count slot until it returns. A read that fails says so in the panel with its cause and `R retry`, the slot reading *count unknown*; it was an error that closed the screen.

@@ -14,7 +14,8 @@ use crate::cockpit::{self, Session};
 use crate::config::{self, Config, Direction};
 use crate::drift::{self, Lean, Presence};
 use crate::error::{ConfigError, Error};
-use crate::paths::Env;
+use crate::outcome::Outcome;
+use crate::paths::{self, Env};
 use crate::plan::Filter;
 use crate::render::{Colors, Logger};
 use crate::run::{self, Options, Run};
@@ -253,7 +254,32 @@ fn load_failed(error: &ConfigError, cockpit: bool, env: &Env) -> i32 {
     if cockpit {
         let _ = cockpit::term::run_blocking(error, &palette_for(None, env, true));
     }
-    fail(error)
+    config_failed(error, env)
+}
+
+/// Whether a stream is a terminal a person reads, which gets the labelled
+/// block; anything else gets the plain lines.
+fn read_by_a_person(env: &Env, terminal: bool) -> bool {
+    let term = env.get("TERM").unwrap_or_default();
+    terminal && env.get("CI").is_none() && !term.is_empty() && term != "dumb"
+}
+
+fn say(outcome: &Outcome, env: &Env) {
+    for line in outcome.lines(&palette_for(None, env, true)) {
+        if outcome.ok {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+    }
+}
+
+fn config_failed(error: &ConfigError, env: &Env) -> i32 {
+    if !read_by_a_person(env, std::io::stderr().is_terminal()) {
+        return fail(error);
+    }
+    say(&Outcome::config_error(error, env), env);
+    EXIT_FAILED
 }
 
 fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
@@ -358,17 +384,133 @@ fn setup(args: &SetupArgs, env: &Env) -> i32 {
         .clone()
         .unwrap_or_else(|| config::default_path(env));
     let written = match &args.source {
-        Some(source) => config::write_source_pointer(&path, source, env)
-            .map(|path| format!("Wrote dotsync config pointer to {path}")),
-        None => config::write_default(&path, env)
-            .map(|path| format!("Wrote starter dotsync config to {path}")),
+        Some(source) => config::write_source_pointer(&path, source, env),
+        None => config::write_default(&path, env),
     };
+    let terminal = match &written {
+        Ok(_) => std::io::stdout().is_terminal(),
+        Err(_) => std::io::stderr().is_terminal(),
+    };
+    if read_by_a_person(env, terminal) {
+        let outcome = setup_outcome(&written, &path, args.source.as_deref(), env);
+        say(&outcome, env);
+        return if outcome.ok { EXIT_OK } else { EXIT_FAILED };
+    }
     match written {
-        Ok(line) => {
-            println!("{line}");
+        Ok(path) if args.source.is_some() => {
+            println!("Wrote dotsync config pointer to {path}");
+            EXIT_OK
+        }
+        Ok(path) => {
+            println!("Wrote starter dotsync config to {path}");
             EXIT_OK
         }
         Err(error) => fail(error),
+    }
+}
+
+/// What `setup` did or refused to do, as the block a terminal gets.
+fn setup_outcome(
+    written: &Result<String, ConfigError>,
+    path: &str,
+    source: Option<&str>,
+    env: &Env,
+) -> Outcome {
+    let tilde = |path: &str| paths::tilde(&paths::expand_path(path, env), env);
+    let refused = |headline: &str, facts: Vec<(&'static str, String)>, closing: &str| Outcome {
+        ok: false,
+        headline: headline.to_string(),
+        facts,
+        closing: Some(closing.to_string()),
+    };
+    let cause = |message: &str| {
+        message
+            .rsplit_once(": ")
+            .map(|(_, cause)| cause.to_string())
+            .unwrap_or_default()
+    };
+    match (written, source) {
+        (Ok(file), Some(source)) => {
+            let absolute = paths::expand_path(&paths::expand_env_vars(source, env), env);
+            Outcome {
+                ok: true,
+                headline: "wrote a pointer to your configuration".to_string(),
+                facts: vec![
+                    ("file", paths::tilde(file, env)),
+                    (
+                        "points at",
+                        format!("{absolute}  written absolute, so a scheduled run finds it"),
+                    ),
+                    (
+                        "next",
+                        format!(
+                            "edit {} — it governs the next run",
+                            paths::tilde(&absolute, env)
+                        ),
+                    ),
+                ],
+                closing: None,
+            }
+        }
+        (Ok(file), None) => Outcome {
+            ok: true,
+            headline: "wrote a starter configuration".to_string(),
+            facts: vec![
+                ("file", paths::tilde(file, env)),
+                (
+                    "holds",
+                    "one two-way mapping for nvim, and commented examples of the shorthands and overrides"
+                        .to_string(),
+                ),
+                ("next", "edit it, then run `dotsync status`".to_string()),
+            ],
+            closing: None,
+        },
+        (Err(error), _) if error.message.contains("already exists") => refused(
+            "a configuration already exists",
+            vec![
+                ("file", tilde(path)),
+                (
+                    "next",
+                    "remove it first, or pass `-c` to write elsewhere".to_string(),
+                ),
+            ],
+            "it was left as it was — nothing was changed",
+        ),
+        (Err(error), Some(source)) if error.message.contains("Source file not found") => {
+            refused(
+                "source file not found",
+                vec![
+                    ("source", tilde(&paths::expand_env_vars(source, env))),
+                    (
+                        "next",
+                        "check the path, then run `dotsync setup --source` again".to_string(),
+                    ),
+                ],
+                "no pointer was written — nothing was changed",
+            )
+        }
+        (Err(error), _) => {
+            let directory = error.message.contains("config directory");
+            let expanded = paths::expand_path(path, env);
+            refused(
+                if directory {
+                    "couldn't create the config directory"
+                } else {
+                    "couldn't write the config file"
+                },
+                vec![
+                    if directory {
+                        ("directory", paths::tilde(&paths::dir_name(&expanded), env))
+                    } else {
+                        ("file", paths::tilde(&expanded, env))
+                    },
+                    ("cause", cause(&error.message)),
+                    ("next", "pass `-c` a path you can write".to_string()),
+                ],
+                "nothing was changed",
+            )
+        }
     }
 }
 

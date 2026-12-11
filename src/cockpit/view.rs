@@ -1264,6 +1264,17 @@ pub fn blocking(error: &ConfigError) -> Blocking {
         .filter(|line| !line.trim().is_empty())
         .map(|line| line.trim_start_matches("Config Error: ").to_string())
         .collect();
+    if missing {
+        let looked = detail
+            .first()
+            .and_then(|line| line.split_once(": "))
+            .map(|(_, path)| path.to_string())
+            .unwrap_or_default();
+        detail = vec![
+            format!("looked at {looked}"),
+            "run `dotsync setup` to write a starter there".to_string(),
+        ];
+    }
     if error.chain.len() > 1 {
         detail.push(format!("read through: {}", error.chain.join(" → ")));
     }
@@ -1271,7 +1282,7 @@ pub fn blocking(error: &ConfigError) -> Blocking {
     Blocking {
         title: "dotsync".to_string(),
         headline: if missing {
-            "no configuration yet".to_string()
+            "no configuration found".to_string()
         } else {
             "couldn't read the configuration".to_string()
         },
@@ -1654,7 +1665,11 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("no configuration yet"), "{text}");
+        assert!(text.contains("no configuration found"), "{text}");
+        assert!(
+            text.contains("looked at /home/u/.config/dotsync.toml"),
+            "{text}"
+        );
         assert!(text.contains("dotsync setup"), "{text}");
         assert!(text.contains("nothing was changed"), "{text}");
     }

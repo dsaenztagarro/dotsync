@@ -246,3 +246,28 @@ fn palette_prints_every_decision_and_no_colour_into_a_pipe() {
     assert!(out.contains("accent plain -\n"), "{out}");
     assert!(!out.contains('\x1b'), "{out}");
 }
+
+#[test]
+fn a_pipe_gets_the_plain_lines_for_a_missing_configuration_and_for_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dotsync"))
+            .args(args)
+            .env_clear()
+            .env("HOME", home)
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap()
+    };
+    let missing = run(&["status"]);
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).starts_with("Config file not found: "),
+        "{missing:?}"
+    );
+    let written = run(&["setup"]);
+    assert!(
+        String::from_utf8_lossy(&written.stdout).starts_with("Wrote starter dotsync config to "),
+        "{written:?}"
+    );
+}
