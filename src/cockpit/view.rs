@@ -254,9 +254,13 @@ fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
         );
     }
     if snapshot.invalid_count() > 0 {
-        spans.push(Span::raw(" "));
+        spans.push(Span::styled(" · ", palette.muted()));
         spans.push(Span::styled(
-            format!("{} invalid", snapshot.invalid_count()),
+            format!(
+                "{} {} invalid",
+                palette.icons.invalid.trim_end(),
+                snapshot.invalid_count()
+            ),
             palette.invalid(),
         ));
     }
@@ -267,11 +271,13 @@ fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
 /// follows the title on the border row, in secondary text, and gives way
 /// whole when the row cannot hold it.
 fn draw_meta(frame: &mut Frame, area: Rect, title: &str, app: &App, palette: &Palette) {
-    draw_title_meta(frame, area, title, &views_meta(app), palette.muted());
+    if !draw_title_meta(frame, area, title, &views_meta(app, false), palette.muted()) {
+        draw_title_meta(frame, area, title, &views_meta(app, true), palette.muted());
+    }
 }
 
 /// The views as peers, the one shown in capitals.
-fn views_meta(app: &App) -> String {
+fn views_meta(app: &App, initials: bool) -> String {
     let words: Vec<String> = app
         .tabs
         .iter()
@@ -279,6 +285,8 @@ fn views_meta(app: &App) -> String {
         .map(|(at, tab)| {
             if at == app.tab {
                 tab.word().to_uppercase()
+            } else if initials {
+                tab.word().chars().take(1).collect()
             } else {
                 tab.word().to_string()
             }
@@ -294,11 +302,11 @@ pub(super) fn draw_title_meta(
     title: &str,
     meta: &str,
     style: Style,
-) {
+) -> bool {
     let meta = format!("· {meta} ");
     let lead = 1 + width(title) + 2;
     if lead + width(&meta) + 1 > area.width as usize || area.height == 0 {
-        return;
+        return false;
     }
     frame.render_widget(
         Paragraph::new(Line::styled(meta.clone(), style)),
@@ -309,6 +317,7 @@ pub(super) fn draw_title_meta(
             height: 1,
         },
     );
+    true
 }
 
 fn shown_caveats(app: &App) -> Vec<String> {
@@ -1781,7 +1790,7 @@ mod tests {
     }
 
     #[test]
-    fn the_views_follow_the_title_as_its_meta_and_give_way_whole_when_the_row_is_short() {
+    fn the_views_follow_the_title_as_its_meta_and_shorten_to_initials_before_they_drop() {
         let (_world, mut app) = pending_push();
         let wide = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
@@ -1790,8 +1799,13 @@ mod tests {
             wide[1]
         );
         let narrow = draw(&mut app, &Palette::plain(), 40, 12);
-        assert!(narrow[1].starts_with("┏ 2 changes ━"), "{}", narrow[1]);
-        assert!(!narrow[1].contains("mappings"), "{}", narrow[1]);
+        assert!(
+            narrow[1].starts_with("┏ 2 changes · CHANGES · m · c ━"),
+            "{}",
+            narrow[1]
+        );
+        let floor = draw(&mut app, &Palette::plain(), 24, 12);
+        assert!(floor[1].starts_with("┏ 2 changes ━"), "{}", floor[1]);
     }
 
     #[test]
