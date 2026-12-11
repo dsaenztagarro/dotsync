@@ -17,7 +17,7 @@ use crate::engine::Kind;
 use crate::error::Result;
 use crate::plan::plural;
 use crate::ui::components::{change_mark, path_cell, truncate_middle, width};
-use crate::ui::{GlyphSet, Palette, tokens};
+use crate::ui::{Palette, tokens};
 use crate::watch::{Happened, Listening};
 
 use super::MappingView;
@@ -216,10 +216,7 @@ pub fn render(
     palette: &Palette,
 ) {
     let area = frame.area();
-    let (round, half) = match palette.glyph_set() {
-        GlyphSet::Ascii => ("*", "!"),
-        _ => ("●", "◐"),
-    };
+    let (round, half) = ("●", "◐");
     let trailing = if log.errors == 0 {
         vec![
             Span::styled(format!("{round} "), palette.style(tokens::NOTICE_SUCCESS)),
@@ -480,7 +477,7 @@ mod tests {
     fn before_anything_changes_the_screen_says_so_and_that_it_is_listening() {
         let lines = drawn(&Log::default(), 80);
         assert!(lines[0].starts_with("dotsync  ›  watch"), "{}", lines[0]);
-        assert!(lines[0].ends_with("* listening · 14:12:30"), "{}", lines[0]);
+        assert!(lines[0].ends_with("● listening · 14:12:30"), "{}", lines[0]);
         assert!(lines[1].contains(" events "), "{}", lines[1]);
         assert!(lines[2].contains("nothing has changed yet"), "{}", lines[2]);
         assert!(lines[11].contains("ctrl+c") && lines[11].contains("stop"));
@@ -505,7 +502,7 @@ mod tests {
         );
         let lines = drawn(&log, 90);
         assert!(
-            lines[0].ends_with("! listening, 1 error · 14:12:30"),
+            lines[0].ends_with("◐ listening, 1 error · 14:12:30"),
             "{}",
             lines[0]
         );
