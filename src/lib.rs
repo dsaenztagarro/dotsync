@@ -13,6 +13,7 @@ pub mod fsutil;
 pub mod hook;
 pub mod manifest;
 pub mod mapping;
+pub mod outcome;
 pub mod paths;
 pub mod plan;
 pub mod render;

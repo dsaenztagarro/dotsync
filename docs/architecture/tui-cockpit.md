@@ -30,11 +30,15 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
                  session.apply -> plan::apply_rows -> transfer, backup, hooks, sync state
 ```
 
-**The frame** is the design system's: one header row, a body of bordered panels, one footer row. The header names the command, the configuration file when it fits, and counts that stand on every view: the changes by kind, or how many rows lean each way, and the invalid mappings. A notification replaces the footer's hints while it lives.
+**The frame** is the design system's: one header row, a body of bordered panels, one footer row. The header names the command, the configuration file when it fits, and counts that stand on every view, each spelled with its word and separated by a middle dot: the changes by kind, or how many rows lean each way, and the invalid mappings. A header row too short to spell them shows the same counts as marks. A notification replaces the footer's hints while it lives.
 
-**The views** are named after the main panel's title, as its meta, the one shown in capitals. `status` has Drift, Mappings and Config; `diff`, `push` and `pull` have Changes, Mappings and Config. The panel's title counts its rows, and a kept filter rides in it with matched against total.
+**The views** are named after the main panel's title, as its meta, the one shown in capitals. `status` has Drift, Mappings and Config; `diff`, `push` and `pull` have Changes, Mappings and Config. The panel's title is the count of its rows and what they are, and a kept filter rides in it with matched against total.
 
-**The pane** follows the cursor with what is known about the row and, for a file, the unified diff of what would change. It sits beside the list on a wide terminal, below it on a tall one, and is not drawn on a short one, where `enter` replaces the body with the same detail, scrollable.
+**The detail panel** follows the cursor with the row's path, its kind or its lean and what that lean means, the mapping it belongs to and, for a file, the unified diff of what would change, each behind a label in secondary text. It sits beside the list on a wide terminal and below it on a tall one, where each panel is as tall as its rows and the list keeps at least half the body when both cannot fit. `d` closes it. It is not drawn on a short terminal, where `enter` replaces the body with the same detail and the two files the row stands for, scrollable.
+
+**The watch** is a second screen over the same frame. `watch::Listening` owns the watchers and reports each thing it saw or did as a value; the plain stream prints a line for each and the screen records them in a log, newest first, folding a file copied again right after itself into one counted row. The screen never decides what is copied: it polls the keyboard, asks the listener for the next report with a short patience, and redraws.
+
+**The overlays** are the confirmation and the key list, each centred on the body. The confirmation counts the files going each way and those a lean leaves alone; the key list names the view's own keys first and then what its marks mean. While either is up, or a filter is being typed, the footer names only the keys that leave it.
 
 **Applying** is `space` to tick, `a` for the ticked rows or the one under the cursor, `A` for all. In Changes `r` sends a row against the run's direction; in Drift `p` and `l` send it as a push or a pull, and `a` sends each row the way it leans. Every apply opens a confirmation that states how many files go which way, and only `y` proceeds.
 

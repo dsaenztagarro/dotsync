@@ -5,10 +5,10 @@
 
 use cli_ui::blocking::render_blocking;
 use cli_ui::panel::render_panel_state;
-use cli_ui::search::{highlight, search_hints, title_with_query};
+use cli_ui::search::{highlight, title_with_query};
 use cli_ui::{
-    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, bordered, footer_slots, pill,
-    render_chrome, truncate,
+    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, bordered, footer_hints,
+    footer_slots, render_chrome, truncate,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -29,8 +29,8 @@ use crate::ui::components::{
 };
 use crate::ui::{MIN_WIDTH, Palette};
 
-use super::MappingView;
 use super::app::{App, ConfigLine, Mode, Selected, Tab};
+use super::{MappingView, Request};
 
 /// The widest a pane beside the list grows, and the body width that affords
 /// one beside a list still wide enough to read.
@@ -38,11 +38,11 @@ const PANE_BESIDE_FROM: u16 = 110;
 /// The body height from which a pane fits under the list.
 const PANE_BELOW_FROM: u16 = 16;
 /// The cells the label column of a row's detail takes.
-const LABEL: usize = 10;
+const LABEL: usize = 9;
 
 /// The one container: the shared bordered region with the one cell of
 /// horizontal inset every panel keeps, so its inner width is its own less 4.
-fn panel(title: impl Into<String>, focus: Focus, palette: &Palette) -> Block<'static> {
+pub(super) fn panel(title: impl Into<String>, focus: Focus, palette: &Palette) -> Block<'static> {
     bordered(title, focus, palette).padding(Padding::horizontal(1))
 }
 
@@ -55,15 +55,25 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         }
         _ => app.snapshot.command.clone(),
     };
-    let trailing = header_counts(app, palette);
+    let lead = "dotsync".len() + 5 + width(&title) + 4;
+    let spelled = header_counts(app, palette);
+    let spelled_width: usize = spelled.iter().map(Span::width).sum::<usize>() + 1;
+    let trailing = if lead + spelled_width <= area.width as usize {
+        spelled
+    } else {
+        header_marks(app, palette)
+    };
     let trailing_width: usize = trailing.iter().map(Span::width).sum::<usize>() + 1;
-    let fixed = "dotsync".len() + 5 + width(&title) + 4 + trailing_width;
+    let fixed = lead + trailing_width;
     let context = (fixed + width(&app.snapshot.config_path) <= area.width as usize)
         .then(|| app.snapshot.config_path.clone());
-    let hints = if app.search.active {
-        search_hints(palette)
-    } else {
-        footer_slots(&app.hints(), area.width as usize, palette)
+    let hints = match &app.mode {
+        _ if app.search.active => footer_hints(&[("enter", "keep"), ("esc", "clear")], palette),
+        Mode::Confirm { .. } => {
+            footer_hints(&[("y", "apply"), ("any other key", "cancel")], palette)
+        }
+        Mode::Keys => footer_hints(&[("? esc", "close")], palette),
+        _ => footer_slots(&app.hints(), area.width as usize, palette),
     };
 
     let body = render_chrome(
@@ -84,33 +94,36 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     }
 
     if matches!(app.mode, Mode::Describe { .. }) {
-        let lines = detail(app, palette, body.width.saturating_sub(4) as usize);
-        render_describe(
-            frame,
-            body,
-            app,
-            described.unwrap_or_default(),
-            lines,
-            palette,
-        );
+        let lines = detail(app, palette, body.width.saturating_sub(4) as usize, true);
+        render_describe(frame, body, app, lines, palette);
         return;
     }
     let pane = app.preview && described.is_some() && !app.loading && app.failure.is_none();
-    let (list_area, pane_area) = split(body, pane, list_height(app));
+    let beside = body.width >= PANE_BESIDE_FROM;
+    let pane_width = if beside {
+        body.width * 45 / 100
+    } else {
+        body.width
+    };
+    let lines = if pane {
+        detail(app, palette, pane_width.saturating_sub(4) as usize, false)
+    } else {
+        Vec::new()
+    };
+    let (list_area, pane_area) = split(body, pane, list_height(app), lines.len() as u16 + 2);
     render_list(frame, list_area, app, palette);
     if let Some(pane_area) = pane_area {
-        let block = panel(pane_title(app), Focus::Idle, palette);
+        let block = panel("detail", Focus::Idle, palette);
         let inner = block.inner(pane_area);
         frame.render_widget(block, pane_area);
-        let lines = detail(app, palette, inner.width as usize);
+        draw_title_meta(frame, pane_area, "detail", "d closes", palette.muted());
         let shown: Vec<Line> = lines.into_iter().take(inner.height as usize).collect();
         frame.render_widget(Paragraph::new(shown), inner);
     }
     match &app.mode {
         Mode::Keys => render_keys(frame, body, app, palette),
-        Mode::Confirm { requests, sentence } => {
-            let backs_up = requests.iter().any(|r| r.direction == Direction::Pull);
-            render_confirm(frame, body, sentence, backs_up, palette);
+        Mode::Confirm { requests, left, .. } => {
+            render_confirm(frame, body, requests, left, palette);
         }
         _ => {}
     }
@@ -123,7 +136,7 @@ fn list_height(app: &App) -> u16 {
     (app.visible().len() + shown_caveats(app).len()) as u16 + header + 2
 }
 
-fn split(body: Rect, pane: bool, wanted: u16) -> (Rect, Option<Rect>) {
+fn split(body: Rect, pane: bool, wanted: u16, pane_wanted: u16) -> (Rect, Option<Rect>) {
     if !pane {
         return (body, None);
     }
@@ -141,14 +154,17 @@ fn split(body: Rect, pane: bool, wanted: u16) -> (Rect, Option<Rect>) {
         return (list, Some(beside));
     }
     if body.height >= PANE_BELOW_FROM {
-        let list_height = wanted.clamp(6, body.height / 2);
+        // Each panel hugs its rows; when both cannot, the list keeps at
+        // least half the body and the detail is cut.
+        let floor = pane_wanted.min(body.height / 2).max(3);
+        let list_height = wanted.clamp(3, body.height - floor);
         let list = Rect {
             height: list_height,
             ..body
         };
         let below = Rect {
             y: body.y + list_height,
-            height: body.height - list_height,
+            height: pane_wanted.min(body.height - list_height),
             ..body
         };
         return (list, Some(below));
@@ -156,9 +172,61 @@ fn split(body: Rect, pane: bool, wanted: u16) -> (Rect, Option<Rect>) {
     (body, None)
 }
 
-/// The counts that stand in the header on every view: how much would change
-/// by kind, or which way the two sides lean, and how many mappings are broken.
+/// The counts that stand in the header on every view, each spelled with its
+/// word: how much would change by kind, or which way the two sides lean, and
+/// how many mappings are broken.
 fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
+    let snapshot = &app.snapshot;
+    let mut parts: Vec<Span<'static>> = Vec::new();
+    if let Some(drift) = &snapshot.drift {
+        for lean in [Lean::Push, Lean::Pull, Lean::Conflict, Lean::Unknown] {
+            let count = drift.count(lean);
+            if count > 0 {
+                parts.push(Span::styled(
+                    format!("{count} {}", lean.word()),
+                    palette.lean(lean),
+                ));
+            }
+        }
+        if parts.is_empty() {
+            parts.push(Span::styled("in sync", palette.muted()));
+        }
+    } else {
+        for kind in [Kind::Added, Kind::Modified, Kind::Removed] {
+            let count = snapshot.count(kind);
+            if count > 0 {
+                parts.push(Span::styled(
+                    format!("{count} {}", kind.word()),
+                    palette.change(kind),
+                ));
+            }
+        }
+        if parts.is_empty() {
+            parts.push(Span::styled("no differences", palette.muted()));
+        }
+    }
+    if snapshot.invalid_count() > 0 {
+        parts.push(Span::styled(
+            format!(
+                "{} {} invalid",
+                palette.icons.invalid.trim_end(),
+                snapshot.invalid_count()
+            ),
+            palette.invalid(),
+        ));
+    }
+    let mut spans = Vec::new();
+    for part in parts {
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", palette.muted()));
+        }
+        spans.push(part);
+    }
+    spans
+}
+
+/// The same counts as marks, for a header row too short to spell them.
+fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
     let snapshot = &app.snapshot;
     let mut spans = Vec::new();
     if let Some(drift) = &snapshot.drift {
@@ -186,9 +254,13 @@ fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
         );
     }
     if snapshot.invalid_count() > 0 {
-        spans.push(Span::raw(" "));
+        spans.push(Span::styled(" · ", palette.muted()));
         spans.push(Span::styled(
-            format!("{} invalid", snapshot.invalid_count()),
+            format!(
+                "{} {} invalid",
+                palette.icons.invalid.trim_end(),
+                snapshot.invalid_count()
+            ),
             palette.invalid(),
         ));
     }
@@ -199,11 +271,13 @@ fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
 /// follows the title on the border row, in secondary text, and gives way
 /// whole when the row cannot hold it.
 fn draw_meta(frame: &mut Frame, area: Rect, title: &str, app: &App, palette: &Palette) {
-    draw_title_meta(frame, area, title, &views_meta(app), palette.muted());
+    if !draw_title_meta(frame, area, title, &views_meta(app, false), palette.muted()) {
+        draw_title_meta(frame, area, title, &views_meta(app, true), palette.muted());
+    }
 }
 
 /// The views as peers, the one shown in capitals.
-fn views_meta(app: &App) -> String {
+fn views_meta(app: &App, initials: bool) -> String {
     let words: Vec<String> = app
         .tabs
         .iter()
@@ -211,6 +285,8 @@ fn views_meta(app: &App) -> String {
         .map(|(at, tab)| {
             if at == app.tab {
                 tab.word().to_uppercase()
+            } else if initials {
+                tab.word().chars().take(1).collect()
             } else {
                 tab.word().to_string()
             }
@@ -220,11 +296,17 @@ fn views_meta(app: &App) -> String {
 }
 
 /// What follows a panel's name on its title row, after the separator.
-fn draw_title_meta(frame: &mut Frame, area: Rect, title: &str, meta: &str, style: Style) {
+pub(super) fn draw_title_meta(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    meta: &str,
+    style: Style,
+) -> bool {
     let meta = format!("· {meta} ");
     let lead = 1 + width(title) + 2;
     if lead + width(&meta) + 1 > area.width as usize || area.height == 0 {
-        return;
+        return false;
     }
     frame.render_widget(
         Paragraph::new(Line::styled(meta.clone(), style)),
@@ -235,6 +317,7 @@ fn draw_title_meta(frame: &mut Frame, area: Rect, title: &str, meta: &str, style
             height: 1,
         },
     );
+    true
 }
 
 fn shown_caveats(app: &App) -> Vec<String> {
@@ -247,25 +330,41 @@ fn shown_caveats(app: &App) -> Vec<String> {
 
 fn empty_hint(app: &App) -> String {
     if !app.search.is_empty() {
-        return "no rows match the filter".to_string();
+        return "No rows match the filter.".to_string();
     }
     match app.current() {
-        Tab::Drift => "machine and mirror agree".to_string(),
-        Tab::Changes => "everything is in sync".to_string(),
-        Tab::Mappings => "no mappings configured for this direction".to_string(),
-        Tab::Config => "nothing to show".to_string(),
+        Tab::Changes | Tab::Mappings if app.snapshot.mappings.is_empty() => {
+            "No mappings configured for this direction.".to_string()
+        }
+        Tab::Drift | Tab::Changes => "Everything is in sync.".to_string(),
+        Tab::Mappings => "No mappings configured for this direction.".to_string(),
+        Tab::Config => "Nothing to show.".to_string(),
+    }
+}
+
+/// What a view's rows are, as its title counts them.
+fn noun(tab: Tab, count: usize) -> &'static str {
+    match (tab, count == 1) {
+        (Tab::Changes, true) => "change",
+        (Tab::Changes, false) => "changes",
+        (Tab::Drift, true) => "file",
+        (Tab::Drift, false) => "files",
+        (Tab::Mappings, true) => "mapping",
+        (Tab::Mappings, false) => "mappings",
+        (Tab::Config, true) => "setting",
+        (Tab::Config, false) => "settings",
     }
 }
 
 fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let visible = app.visible();
     let shown = app.visible_count();
-    let count = if app.search.is_empty() {
-        shown.to_string()
+    let base = if app.search.is_empty() {
+        format!("{shown} {}", noun(app.current(), shown))
     } else {
-        format!("{shown}/{}", app.total())
+        let total = app.total();
+        format!("{shown}/{total} {}", noun(app.current(), total))
     };
-    let base = format!("{} · {count}", app.current().word());
     let overlaid = !matches!(app.mode, Mode::List);
     let focus = if overlaid { Focus::Idle } else { Focus::Held };
     let title = title_with_query(&base, &app.search);
@@ -373,7 +472,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         .iter()
         .map(|line| match line {
             ConfigLine::Pair(key, _) => width(key),
-            ConfigLine::Heading(_) => 0,
+            ConfigLine::Heading(_) | ConfigLine::Gap => 0,
         })
         .max()
         .unwrap_or(0)
@@ -501,10 +600,8 @@ fn config_row(
     palette: &Palette,
 ) -> Line<'static> {
     match line {
-        ConfigLine::Heading(heading) => Line::from(Span::styled(
-            *heading,
-            palette.muted().add_modifier(Modifier::BOLD),
-        )),
+        ConfigLine::Gap => Line::raw(""),
+        ConfigLine::Heading(text) => Line::from(Span::styled(*text, heading(palette))),
         ConfigLine::Pair(key, value) => {
             let mut spans = Vec::new();
             let lead = if key.is_empty() { 0 } else { key_width + 2 };
@@ -529,6 +626,13 @@ fn config_row(
             Line::from(spans)
         }
     }
+}
+
+/// A column header and a section header: the accent, in bold.
+fn heading(palette: &Palette) -> Style {
+    Style::default()
+        .fg(cli_ui::Theme::accent(palette))
+        .add_modifier(Modifier::BOLD)
 }
 
 /// The mappings table solved at a width: which fields it shows and how wide.
@@ -619,6 +723,15 @@ impl MappingsLayout {
         } else {
             layout.path = room.min(path + 2);
         }
+        // The counts stand at the right edge, so the field before them takes
+        // the room left over.
+        if layout.counts > 0 {
+            if layout.dest > 0 {
+                layout.dest = room - layout.path;
+            } else {
+                layout.path = room;
+            }
+        }
         layout
     }
 
@@ -635,7 +748,8 @@ impl MappingsLayout {
         } else {
             0
         };
-        let mut text = format!("  {:<gutter$}", "");
+        let flags = if gutter > "FLAGS".len() { "FLAGS" } else { "" };
+        let mut text = format!("  {flags:<gutter$}");
         if self.scoped() {
             text.push_str(&format!("{:<w$}", "SCOPE", w = self.scope));
             text.push_str(&format!("{:<w$}", "PATH", w = self.path));
@@ -648,10 +762,7 @@ impl MappingsLayout {
         if self.counts > 0 {
             text.push_str("CHANGES");
         }
-        Line::from(Span::styled(
-            text,
-            palette.muted().add_modifier(Modifier::BOLD),
-        ))
+        Line::from(Span::styled(text, heading(palette)))
     }
 
     fn row(&self, row: &MappingView, query: &str, palette: &Palette) -> Line<'static> {
@@ -717,24 +828,38 @@ impl MappingsLayout {
     }
 }
 
-fn pane_title(app: &mut App) -> String {
-    match app.diff() {
-        Some((diff, title)) if diff.added + diff.removed > 0 => {
-            format!("{title} · +{} -{}", diff.added, diff.removed)
-        }
-        Some((_, title)) => title,
-        None => "mapping".to_string(),
-    }
+/// One labelled row of a detail: the label in secondary text, then the value.
+fn fact(key: &str, value: Vec<Span<'static>>, palette: &Palette) -> Line<'static> {
+    let mut spans = vec![Span::styled(format!("{key:<LABEL$}"), palette.muted())];
+    spans.extend(value);
+    Line::from(spans)
 }
 
-fn fact(key: &str, value: impl Into<String>, style: Style, palette: &Palette) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            format!("{key:<LABEL$}"),
-            palette.muted().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(value.into(), style),
-    ])
+fn words(value: impl Into<String>, style: Style) -> Vec<Span<'static>> {
+    vec![Span::styled(value.into(), style)]
+}
+
+/// A flag's entries, one to a row under one label, each behind the flag's mark.
+fn marked(
+    key: &str,
+    icon: &str,
+    mark: Style,
+    entries: &[String],
+    palette: &Palette,
+) -> Vec<Line<'static>> {
+    let icon = icon.trim_end();
+    entries
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| {
+            let mut value = Vec::new();
+            if !icon.is_empty() {
+                value.push(Span::styled(format!("{icon} "), mark));
+            }
+            value.push(Span::raw(entry.clone()));
+            fact(if at == 0 { key } else { "" }, value, palette)
+        })
+        .collect()
 }
 
 fn selected_name(app: &App) -> Option<String> {
@@ -746,100 +871,255 @@ fn selected_name(app: &App) -> Option<String> {
     }
 }
 
-/// Everything known about the selected row: where it comes from, why it is
-/// there, and for a file, what would change inside it. A path is cut in its
-/// middle to `max` cells, the home directory written `~`.
-fn detail(app: &mut App, palette: &Palette, max: usize) -> Vec<Line<'static>> {
+/// A detail row broken at spaces to `max` cells, each further row under the
+/// value column.
+fn wrapped(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
+    if line.width() <= max || max <= LABEL + 8 {
+        return vec![line];
+    }
+    let cells: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|span| span.content.chars().map(|c| (c, span.style)))
+        .collect();
+    let row = |cells: &[(char, Style)]| {
+        Line::from(
+            cells
+                .iter()
+                .map(|(c, style)| Span::styled(c.to_string(), *style))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut rows = Vec::new();
+    let mut rest = &cells[..];
+    let mut room = max;
+    while rest.len() > room {
+        let cut = rest[..room]
+            .iter()
+            .rposition(|(c, _)| *c == ' ')
+            .filter(|at| *at > if rows.is_empty() { LABEL } else { 0 })
+            .unwrap_or(room);
+        let mut head: Vec<(char, Style)> = Vec::new();
+        if !rows.is_empty() {
+            head.extend(std::iter::repeat_n((' ', Style::default()), LABEL));
+        }
+        head.extend_from_slice(&rest[..cut]);
+        rows.push(row(&head));
+        rest = &rest[cut..];
+        while rest.first().is_some_and(|(c, _)| *c == ' ') {
+            rest = &rest[1..];
+        }
+        room = max - LABEL;
+    }
+    if !rest.is_empty() {
+        let mut tail: Vec<(char, Style)> = Vec::new();
+        if !rows.is_empty() {
+            tail.extend(std::iter::repeat_n((' ', Style::default()), LABEL));
+        }
+        tail.extend_from_slice(rest);
+        rows.push(row(&tail));
+    }
+    rows
+}
+
+/// What each lean means for the next sync.
+fn lean_means(lean: Lean) -> &'static str {
+    match lean {
+        Lean::Push => "the machine is ahead; a push would carry it to the mirror",
+        Lean::Pull => "the mirror is ahead; a pull would carry it to the machine",
+        Lean::Conflict => "both sides changed since the last sync",
+        Lean::Unknown => "the sides differ and neither is known to be ahead",
+    }
+}
+
+/// The mapping a row belongs to: its flags, then its scope and the path under it.
+fn mapping_cell(owner: &MappingView, room: usize, palette: &Palette) -> Vec<Span<'static>> {
+    let mut spans = flag_gutter(owner.flags, owner.flags, palette);
+    let used: usize = spans.iter().map(Span::width).sum();
+    let name = if owner.scope.rooted {
+        format!("{}  {}", owner.scope.label, owner.scope.path)
+    } else {
+        owner.label()
+    };
+    spans.push(Span::raw(truncate_middle(&name, room.saturating_sub(used))));
+    spans
+}
+
+/// The run's view of the two-way mapping a drift row belongs to.
+fn drift_owner<'a>(app: &'a App, row: &DriftRow) -> Option<&'a MappingView> {
+    let mapping = app.snapshot.drift.as_ref()?.mappings.get(row.mapping)?;
+    app.snapshot.mappings.iter().find(|view| {
+        (view.real_src == mapping.src() && view.real_dest == mapping.dest())
+            || (view.real_src == mapping.dest() && view.real_dest == mapping.src())
+    })
+}
+
+/// Everything known about the selected row: what it is, which mapping it
+/// belongs to, and for a file, what would change inside it. A path is cut in
+/// its middle to `max` cells. `full` adds the two files a row stands for.
+fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<'static>> {
     let plain = Style::default();
     let room = max.saturating_sub(LABEL);
     let path = |app: &App, path: &str| truncate_middle(&app.snapshot.short(path), room);
     let mut lines = match app.selected() {
         Selected::None => return Vec::new(),
         Selected::Mapping(mapping) => {
+            let icons = &palette.icons;
             let mut lines = vec![
-                fact("src", path(app, &mapping.real_src), plain, palette),
-                fact("dest", path(app, &mapping.real_dest), plain, palette),
+                fact(
+                    "src",
+                    words(truncate_middle(&mapping.real_src, room), plain),
+                    palette,
+                ),
+                fact(
+                    "dest",
+                    words(truncate_middle(&mapping.real_dest, room), plain),
+                    palette,
+                ),
             ];
             if let Some((reason, fix)) = &mapping.invalid {
-                lines.push(fact(
+                lines.extend(marked(
                     "invalid",
-                    format!("{reason} · fix: {fix}"),
+                    &icons.invalid,
                     palette.invalid(),
+                    std::slice::from_ref(reason),
                     palette,
                 ));
+                lines.push(fact("fix", words(*fix, plain), palette));
             }
             if mapping.flags.force {
-                lines.push(fact(
+                lines.extend(marked(
                     "force",
-                    "the destination is overwritten from the source",
+                    &icons.force,
                     palette.force(),
+                    &["the destination is overwritten from the source".to_string()],
                     palette,
                 ));
             }
-            if !mapping.only.is_empty() {
-                lines.push(fact("only", mapping.only.join(", "), plain, palette));
-            }
-            if !mapping.ignore.is_empty() {
-                lines.push(fact("ignore", mapping.ignore.join(", "), plain, palette));
-            }
-            for hook in &mapping.hooks {
-                lines.push(fact("hook", hook.clone(), plain, palette));
-            }
-            if app.snapshot.changes.is_some() {
-                let mut spans = vec![Span::styled(
-                    format!("{:<LABEL$}", "changes"),
-                    palette.muted().add_modifier(Modifier::BOLD),
-                )];
-                spans.extend(change_count(
-                    mapping.added,
-                    mapping.modified,
-                    mapping.removed,
+            lines.extend(marked(
+                "only",
+                &icons.only,
+                palette.muted(),
+                &mapping.only,
+                palette,
+            ));
+            lines.extend(marked(
+                "ignore",
+                &icons.ignore,
+                palette.muted(),
+                &mapping.ignore,
+                palette,
+            ));
+            lines.extend(marked(
+                "hooks",
+                &icons.hook,
+                palette.muted(),
+                &mapping.hooks,
+                palette,
+            ));
+            if app.snapshot.changes.is_some() && mapping.invalid.is_none() {
+                lines.push(fact(
+                    "changes",
+                    change_count(mapping.added, mapping.modified, mapping.removed, palette),
                     palette,
                 ));
-                lines.push(Line::from(spans));
             }
             return lines;
         }
         Selected::Change(row) => {
-            let kind = if row.orphan {
-                "removed — placed by an earlier pull, no longer matched".to_string()
-            } else {
-                row.change.kind.word().to_string()
-            };
+            let kind = row.change.kind;
             let mut lines = vec![fact(
-                "change",
-                kind,
-                palette.change(row.change.kind),
+                "path",
+                path_cell(&row.change.display, room, palette.change(kind)),
                 palette,
             )];
-            if row.change.kind != Kind::Removed {
-                lines.push(fact("from", path(app, &row.change.src), plain, palette));
+            let mut what = vec![
+                change_mark(kind, palette),
+                Span::raw(" "),
+                Span::styled(kind.word(), palette.change(kind)),
+            ];
+            if row.orphan {
+                what.push(Span::styled(" (orphan)", palette.change(kind)));
             }
-            lines.push(fact("to", path(app, &row.change.dest), plain, palette));
-            if let Some(owner) = app.snapshot.owner(row) {
+            lines.push(fact("kind", what, palette));
+            if row.orphan {
                 lines.push(fact(
-                    "mapping",
-                    truncate_middle(&owner.label(), room),
-                    plain,
+                    "",
+                    words(
+                        "tracked by a previous pull, no longer matched",
+                        palette.muted(),
+                    ),
                     palette,
                 ));
             }
+            if full {
+                if kind != Kind::Removed {
+                    lines.push(fact(
+                        "from",
+                        words(path(app, &row.change.src), plain),
+                        palette,
+                    ));
+                }
+                lines.push(fact(
+                    "to",
+                    words(path(app, &row.change.dest), plain),
+                    palette,
+                ));
+            }
+            if let Some(owner) = app.snapshot.owner(row) {
+                lines.push(fact("mapping", mapping_cell(owner, room, palette), palette));
+            }
             lines
         }
-        Selected::Drift(row) => vec![
-            fact(
-                "leans",
-                format!("{} — {}", row.lean.word(), row.reason),
-                palette.lean(row.lean),
-                palette,
-            ),
-            fact("machine", path(app, &row.local), plain, palette),
-            fact("mirror", path(app, &row.remote), plain, palette),
-        ],
+        Selected::Drift(row) => {
+            let mut lines = vec![
+                fact("path", path_cell(&row.display, room, plain), palette),
+                fact(
+                    "lean",
+                    vec![
+                        Span::styled(row.lean.word(), palette.lean(row.lean)),
+                        Span::raw(format!(" — {}", lean_means(row.lean))),
+                    ],
+                    palette,
+                ),
+                fact("why", words(row.reason, palette.muted()), palette),
+            ];
+            if full {
+                lines.push(fact(
+                    "machine",
+                    words(path(app, &row.local), plain),
+                    palette,
+                ));
+                lines.push(fact(
+                    "mirror",
+                    words(path(app, &row.remote), plain),
+                    palette,
+                ));
+            }
+            if let Some(owner) = drift_owner(app, row) {
+                lines.push(fact("mapping", mapping_cell(owner, room, palette), palette));
+            }
+            lines
+        }
     };
-    if let Some((diff, _)) = app.diff() {
+    if !full {
+        lines = lines
+            .into_iter()
+            .flat_map(|line| wrapped(line, max))
+            .collect();
+    }
+    if let Some((diff, _)) = app.diff()
+        && !diff.lines.is_empty()
+    {
         lines.push(Line::raw(""));
-        lines.extend(diff.lines.iter().map(|line| diff_line(line, palette)));
+        for (at, line) in diff.lines.iter().enumerate() {
+            let mut spans = vec![Span::styled(
+                format!("{:<LABEL$}", if at == 0 { "diff" } else { "" }),
+                palette.muted(),
+            )];
+            spans.extend(diff_line(line, palette).spans);
+            lines.push(Line::from(spans));
+        }
     }
     lines
 }
@@ -848,19 +1128,11 @@ fn render_describe(
     frame: &mut Frame,
     body: Rect,
     app: &mut App,
-    name: String,
     lines: Vec<Line<'static>>,
     palette: &Palette,
 ) {
     let position = format!(" {} of {} ", app.cursor() + 1, app.visible().len());
-    let title = match app.diff() {
-        Some((diff, title)) if diff.added + diff.removed > 0 => {
-            format!("{title} · +{} -{}", diff.added, diff.removed)
-        }
-        Some((_, title)) => title,
-        None => truncate(&name, body.width.saturating_sub(20) as usize),
-    };
-    let mut block = panel(title, Focus::Held, palette)
+    let mut block = panel("detail", Focus::Held, palette)
         .title_top(Line::from(Span::styled(position, palette.muted())).alignment(Alignment::Right));
     let inner = block.inner(body);
     let height = inner.height as usize;
@@ -883,6 +1155,7 @@ fn render_describe(
         );
     }
     frame.render_widget(block, body);
+    draw_title_meta(frame, body, "detail", "esc back", palette.muted());
     let shown: Vec<Line> = lines.into_iter().skip(scroll).take(height).collect();
     frame.render_widget(Paragraph::new(shown), inner);
 }
@@ -903,123 +1176,161 @@ fn overlay(body: Rect, wanted_width: u16, wanted_height: u16) -> Rect {
 fn render_confirm(
     frame: &mut Frame,
     body: Rect,
-    sentence: &str,
-    backs_up: bool,
+    requests: &[Request],
+    left: &[(Lean, usize)],
     palette: &Palette,
 ) {
-    let mut lines = vec![Line::styled(
-        format!("{sentence}?"),
-        Style::default().add_modifier(Modifier::BOLD),
-    )];
-    if backs_up {
-        lines.push(Line::styled(
-            "what a pull overwrites is backed up first",
-            palette.muted(),
-        ));
+    let files = |direction: Direction| -> usize {
+        requests
+            .iter()
+            .filter(|request| request.direction == direction)
+            .map(|request| request.rows.len())
+            .sum()
+    };
+    let total = files(Direction::Pull) + files(Direction::Push);
+    let row = |word: &str, count: usize, rest: &str| {
+        Line::raw(format!(
+            "{word:<10}{count} file{} {rest}",
+            crate::plan::plural(count)
+        ))
+    };
+    let mut lines = vec![
+        Line::styled(
+            format!("apply {total} file{}?", crate::plan::plural(total)),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Line::raw(""),
+    ];
+    if files(Direction::Pull) > 0 {
+        lines.push(row("pull", files(Direction::Pull), "to this machine"));
     }
+    if files(Direction::Push) > 0 {
+        lines.push(row("push", files(Direction::Push), "to the mirror"));
+    }
+    for (lean, count) in left {
+        lines.push(row(lean.word(), *count, "left alone"));
+    }
+    lines.push(Line::raw(""));
     lines.push(Line::styled("nothing is written until y", palette.muted()));
     let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
     let area = overlay(body, (widest + 6).max(MIN_WIDTH), lines.len() as u16 + 2);
-    let block = panel("confirm", Focus::Held, palette);
+    let block = panel("apply", Focus::Held, palette);
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Every key the view answers, then what its marks mean.
 fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
-    let heading =
-        |text: &'static str| Line::styled(text, palette.muted().add_modifier(Modifier::BOLD));
     let key = |keys: &'static str, does: &'static str| {
-        let cap = pill(keys, cli_ui::Theme::accent(palette), palette);
-        let gap = " ".repeat(11usize.saturating_sub(cap.width()));
-        Line::from(vec![Span::raw(" "), cap, Span::raw(format!("{gap}{does}"))])
+        Line::from(vec![
+            Span::styled(format!("{keys:<11}"), heading(palette)),
+            Span::raw(does),
+        ])
     };
-    let mut lines = vec![
-        heading("MOVE"),
-        key("j/k", "down and up"),
-        key("gg G", "first and last row"),
-        key("tab 1-4", "next view, or a view by its place"),
-        key("/", "filter the view; enter keeps, esc clears"),
-        heading("ROW"),
-        key("enter d", "the row's detail and content diff"),
-        key("v", "show or hide the pane beside the list"),
-        key("space", "tick the row for the next apply"),
-    ];
+    let mut lines = Vec::new();
     match app.current() {
-        Tab::Drift => lines.extend([
-            key("a A", "sync ticked rows, or all, the way each leans"),
-            key("p", "push: this machine's version to the mirror"),
-            key("l", "pull: the mirror's version onto this machine"),
-        ]),
         Tab::Changes => lines.extend([
-            key("a A", "apply ticked rows, or all of them"),
-            key("r", "reverse: keep the destination's version"),
+            key("space", "tick the row"),
+            key("a", "apply ticked rows, or the row under the cursor"),
+            key("A", "apply every row"),
+            key("r", "keep the destination's version"),
+        ]),
+        Tab::Drift => lines.extend([
+            key("space", "tick the row"),
+            key("a", "send each ticked row the way it leans"),
+            key("A", "send every row the way it leans"),
+            key("p", "send the row as a push"),
+            key("l", "send the row as a pull"),
         ]),
         _ => {}
     }
     lines.extend([
-        heading("APP"),
+        key("j/k", "move"),
+        key("pgup pgdn", "page"),
+        key("g G", "first, last row"),
+        key("/", "filter"),
+        key("tab", "switch view"),
+        key("d", "detail panel"),
+        key("enter", "open the row"),
         key("R", "read everything again"),
         key("f", "fetch the mirror's remote, then read again"),
-        key("?", "this list"),
         key("q", "quit"),
-        heading("MARKS"),
+        Line::raw(""),
     ]);
-    let icons = &palette.icons;
-    let mark = |icon: &str, style: Style, means: &'static str| {
+    let legend = |mark: Span<'static>, word: &'static str, means: &'static str| {
+        let lead = 2usize.saturating_sub(mark.width());
         Line::from(vec![
-            Span::styled(format!("  {:<11}", icon.trim_end()), style),
-            Span::raw(means),
+            mark,
+            Span::raw(format!("{:lead$}{word:<12}", "")),
+            Span::styled(means, palette.muted()),
         ])
     };
-    lines.extend([
-        mark(
-            &icons.created,
-            palette.change(Kind::Added),
-            "added: a file the run creates",
-        ),
-        mark(
-            &icons.updated,
-            palette.change(Kind::Modified),
-            "modified: rewritten in place",
-        ),
-        mark(
-            &icons.removed,
-            palette.change(Kind::Removed),
-            "removed: deleted at the destination",
-        ),
-        mark(
-            &icons.force,
-            palette.force(),
-            "force: the source replaces the destination",
-        ),
-        mark(
-            &icons.only,
-            palette.muted(),
-            "only: narrowed to a whitelist",
-        ),
-        mark(
-            &icons.ignore,
-            palette.muted(),
-            "ignore: excludes a blacklist",
-        ),
-        mark(
-            &icons.hook,
-            palette.muted(),
-            "hooks: commands run after a change",
-        ),
-        mark(
-            &icons.invalid,
-            palette.invalid(),
-            "invalid: skipped this run",
-        ),
-    ]);
-    let area = overlay(body, 64, lines.len() as u16 + 2);
+    let icons = &palette.icons;
+    let flag = |icon: &str, style: Style| Span::styled(icon.trim_end().to_string(), style);
+    if app.current() == Tab::Drift {
+        for lean in [Lean::Push, Lean::Pull, Lean::Conflict, Lean::Unknown] {
+            lines.push(Line::from(vec![
+                Span::styled(format!("{:<11}", lean.word()), palette.lean(lean)),
+                Span::styled(lean_means(lean), palette.muted()),
+            ]));
+        }
+    } else {
+        if app.current() == Tab::Mappings {
+            lines.extend([
+                legend(
+                    flag(&icons.force, palette.force()),
+                    "force",
+                    "replaces the destination wholesale",
+                ),
+                legend(
+                    flag(&icons.invalid, palette.invalid()),
+                    "invalid",
+                    "skipped: paths can't sync as written",
+                ),
+                legend(
+                    flag(&icons.only, palette.muted()),
+                    "only",
+                    "narrowed to these paths or patterns",
+                ),
+                legend(
+                    flag(&icons.ignore, palette.muted()),
+                    "ignore",
+                    "these paths or patterns are skipped",
+                ),
+                legend(
+                    flag(&icons.hook, palette.muted()),
+                    "hooks",
+                    "commands run after files change",
+                ),
+            ]);
+        }
+        lines.extend([
+            legend(
+                change_mark(Kind::Added, palette),
+                "added",
+                "created at the destination",
+            ),
+            legend(
+                change_mark(Kind::Modified, palette),
+                "modified",
+                "rewritten in place at the destination",
+            ),
+            legend(
+                change_mark(Kind::Removed, palette),
+                "removed",
+                "deleted at the destination",
+            ),
+        ]);
+    }
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+    let area = overlay(body, (widest + 4).max(64), lines.len() as u16 + 2);
     let block = panel("keys", Focus::Held, palette);
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
+    draw_title_meta(frame, area, "keys", "? closes", palette.muted());
     let shown: Vec<Line> = lines.into_iter().take(inner.height as usize).collect();
     frame.render_widget(Paragraph::new(shown), inner);
 }
@@ -1035,6 +1346,17 @@ pub fn blocking(error: &ConfigError) -> Blocking {
         .filter(|line| !line.trim().is_empty())
         .map(|line| line.trim_start_matches("Config Error: ").to_string())
         .collect();
+    if missing {
+        let looked = detail
+            .first()
+            .and_then(|line| line.split_once(": "))
+            .map(|(_, path)| path.to_string())
+            .unwrap_or_default();
+        detail = vec![
+            format!("looked at {looked}"),
+            "run `dotsync setup` to write a starter there".to_string(),
+        ];
+    }
     if error.chain.len() > 1 {
         detail.push(format!("read through: {}", error.chain.join(" → ")));
     }
@@ -1042,7 +1364,7 @@ pub fn blocking(error: &ConfigError) -> Blocking {
     Blocking {
         title: "dotsync".to_string(),
         headline: if missing {
-            "no configuration yet".to_string()
+            "no configuration found".to_string()
         } else {
             "couldn't read the configuration".to_string()
         },
@@ -1117,7 +1439,7 @@ mod tests {
         let (_world, mut app) = pending_push();
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(lines[0].starts_with("dotsync  ›  push"), "{}", lines[0]);
-        assert!(lines[0].ends_with("+1 ~1"), "{}", lines[0]);
+        assert!(lines[0].ends_with("1 added · 1 modified"), "{}", lines[0]);
         assert!(lines[1].starts_with('┏'), "{}", lines[1]);
         assert!(lines[19].starts_with("  j/k   move    "), "{}", lines[19]);
         assert!(lines[19].contains("   ?    keys"), "{}", lines[19]);
@@ -1127,16 +1449,14 @@ mod tests {
     fn the_panel_title_counts_its_rows_and_names_the_views_with_the_shown_one_in_capitals() {
         let (_world, mut app) = pending_push();
         let text = screen(&mut app, 100, 20);
-        assert!(text.contains(" changes · 2 "), "{text}");
         assert!(
-            text.contains(" changes · 2 · CHANGES · mappings · config "),
+            text.contains(" 2 changes · CHANGES · mappings · config "),
             "{text}"
         );
         press(&mut app, "\t");
         let text = screen(&mut app, 100, 20);
-        assert!(text.contains(" mappings · 1 "), "{text}");
         assert!(
-            text.contains(" mappings · 1 · changes · MAPPINGS · config "),
+            text.contains(" 1 mapping · changes · MAPPINGS · config "),
             "{text}"
         );
     }
@@ -1159,13 +1479,11 @@ mod tests {
         let (_world, mut app) = pending_push();
         press(&mut app, "j");
         let text = screen(&mut app, 100, 24);
-        assert!(text.contains("push would change · +1 -0"), "{text}");
+        assert!(text.contains(" detail · d closes "), "{text}");
+        assert!(text.contains("kind     ~ modified"), "{text}");
         assert!(text.contains("@@ -1 +1,2 @@"), "{text}");
         assert!(text.contains("+set wrap"), "{text}");
-        assert!(
-            text.contains("mapping   $ROOT/local → $ROOT/mirror"),
-            "{text}"
-        );
+        assert!(text.contains("mapping  ROOT  local"), "{text}");
     }
 
     #[test]
@@ -1173,10 +1491,10 @@ mod tests {
         let (_world, mut app) = pending_push();
         press(&mut app, "j");
         let wide = draw(&mut app, &Palette::plain(), 140, 20);
-        assert!(wide[1].contains("changes · 2") && wide[1].contains("push would change"));
+        assert!(wide[1].contains("2 changes") && wide[1].contains("detail · d closes"));
         let short = screen(&mut app, 80, 10);
-        assert!(!short.contains("push would change"), "{short}");
-        assert!(short.contains("changes · 2"), "{short}");
+        assert!(!short.contains("d closes"), "{short}");
+        assert!(short.contains("2 changes"), "{short}");
     }
 
     #[test]
@@ -1189,8 +1507,9 @@ mod tests {
             "{}",
             lines[0]
         );
+        assert!(lines[1].contains(" detail · esc back "), "{}", lines[1]);
         assert!(lines[1].contains(" 2 of 2 "), "{}", lines[1]);
-        assert!(!lines.join("\n").contains("changes · 2"));
+        assert!(!lines.join("\n").contains("2 changes"));
         assert!(lines[19].contains("  esc   back"), "{}", lines[19]);
     }
 
@@ -1199,12 +1518,12 @@ mod tests {
         let world = World::new();
         let (_, mut app) = world.app("push");
         let text = screen(&mut app, 80, 12);
-        assert!(text.contains("changes · 0"), "{text}");
-        assert!(text.contains("everything is in sync"), "{text}");
+        assert!(text.contains("0 changes"), "{text}");
+        assert!(text.contains("Everything is in sync."), "{text}");
         assert!(!text.contains('✖'), "{text}");
 
         let (_, mut status) = world.app("status");
-        assert!(screen(&mut status, 80, 12).contains("machine and mirror agree"));
+        assert!(screen(&mut status, 80, 12).contains("Everything is in sync."));
     }
 
     #[test]
@@ -1212,9 +1531,9 @@ mod tests {
         let (_world, mut app) = pending_push();
         press(&mut app, "/zsh\n");
         let text = screen(&mut app, 100, 20);
-        assert!(text.contains("changes · 1/2 · /zsh"), "{text}");
+        assert!(text.contains("1/2 changes · /zsh"), "{text}");
         press(&mut app, "/nothing-matches\n");
-        assert!(screen(&mut app, 100, 20).contains("no rows match the filter"));
+        assert!(screen(&mut app, 100, 20).contains("No rows match the filter."));
     }
 
     #[test]
@@ -1225,7 +1544,7 @@ mod tests {
         let (_, mut app) = world.app("status");
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         let text = lines.join("\n");
-        assert!(lines[0].ends_with("1 push 1 pull"), "{}", lines[0]);
+        assert!(lines[0].ends_with("1 push · 1 pull"), "{}", lines[0]);
         assert!(
             text.contains("[ ] push     $ROOT/local/mine  only on this machine"),
             "{text}"
@@ -1234,7 +1553,7 @@ mod tests {
             text.contains("[ ] pull     $ROOT/local/theirs  only in the mirror"),
             "{text}"
         );
-        assert!(lines[19].contains("   p    push") && lines[19].contains("   l    pull"));
+        assert!(lines[19].contains("  p/l   send"), "{}", lines[19]);
     }
 
     #[test]
@@ -1243,9 +1562,96 @@ mod tests {
         press(&mut app, "A");
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         let text = lines.join("\n");
-        assert!(text.contains("push 2 files to the mirror?"), "{text}");
+        assert!(text.contains("apply 2 files?"), "{text}");
+        assert!(text.contains("push      2 files to the mirror"), "{text}");
         assert!(text.contains("nothing is written until y"), "{text}");
-        assert!(lines[19].contains("   y    apply"), "{}", lines[19]);
+        assert!(lines[19].contains("any other key"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn a_confirmation_counts_the_files_going_each_way() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        world.write("mirror/theirs", "y");
+        let (_, mut app) = world.app("status");
+        press(&mut app, "A");
+        let text = screen(&mut app, 100, 20);
+        assert!(text.contains(" apply "), "{text}");
+        assert!(text.contains("apply 2 files?"), "{text}");
+        assert!(text.contains("pull      1 file to this machine"), "{text}");
+        assert!(text.contains("push      1 file to the mirror"), "{text}");
+    }
+
+    #[test]
+    fn the_key_list_names_the_views_own_keys_and_what_its_marks_mean() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "?");
+        let lines = draw(&mut app, &Palette::plain(), 100, 30);
+        let text = lines.join("\n");
+        assert!(text.contains(" keys · ? closes "), "{text}");
+        assert!(
+            text.contains("r          keep the destination's version"),
+            "{text}"
+        );
+        assert!(text.contains("d          detail panel"), "{text}");
+        assert!(
+            text.contains("~ modified    rewritten in place at the destination"),
+            "{text}"
+        );
+        assert!(lines[29].contains("? esc") && lines[29].contains("close"));
+
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut status) = world.app("status");
+        press(&mut status, "?");
+        let text = screen(&mut status, 100, 30);
+        assert!(text.contains("p          send the row as a push"), "{text}");
+        assert!(
+            text.contains("pull       the mirror is ahead; a pull would carry it to the machine"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_long_detail_value_wraps_under_the_value_column_never_cut() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut app) = world.app("status");
+        let lines = draw(&mut app, &Palette::plain(), 60, 24);
+        let text = lines.join("\n");
+        assert!(
+            text.contains("│ lean     push — the machine is ahead; a push would       │"),
+            "{text}"
+        );
+        assert!(
+            text.contains("│          carry it to the mirror "),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn d_closes_the_detail_panel_and_opens_it_again() {
+        let (_world, mut app) = pending_push();
+        assert!(screen(&mut app, 100, 24).contains("detail · d closes"));
+        press(&mut app, "d");
+        assert!(!screen(&mut app, 100, 24).contains("detail"));
+        press(&mut app, "d");
+        assert!(screen(&mut app, 100, 24).contains("detail · d closes"));
+    }
+
+    #[test]
+    fn a_drift_rows_detail_says_what_its_lean_means_for_the_next_sync() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut app) = world.app("status");
+        let text = screen(&mut app, 100, 24);
+        assert!(
+            text.contains(
+                "lean     push — the machine is ahead; a push would carry it to the mirror"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("why      only on this machine"), "{text}");
     }
 
     #[test]
@@ -1290,8 +1696,8 @@ mod tests {
             "a long path is cut in its middle"
         );
         assert_eq!(
-            lines[11], "  j/k      a     space   enter     ?",
-            "the lowest rank left"
+            lines[11], "  j/k    space     a       /       ?",
+            "every hint is its key alone"
         );
         assert!(lines.iter().all(|line| width(line) <= 40));
     }
@@ -1311,12 +1717,12 @@ mod tests {
     #[test]
     fn a_lasting_condition_is_one_warning_line_above_the_rows_it_qualifies() {
         let (_world, mut app) = pending_push();
-        app.snapshot.caveats.push(
-            "dotfiles is 3 commits behind origin/main: git pull there before a dotsync pull".into(),
-        );
+        app.snapshot
+            .caveats
+            .push("the mirror is 3 commits behind origin/main — pull the repository first".into());
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
-            lines[2].contains("! dotfiles is 3 commits behind origin/main"),
+            lines[2].contains("! the mirror is 3 commits behind origin/main"),
             "{}",
             lines[2]
         );
@@ -1358,7 +1764,11 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("no configuration yet"), "{text}");
+        assert!(text.contains("no configuration found"), "{text}");
+        assert!(
+            text.contains("looked at /home/u/.config/dotsync.toml"),
+            "{text}"
+        );
         assert!(text.contains("dotsync setup"), "{text}");
         assert!(text.contains("nothing was changed"), "{text}");
     }
@@ -1380,17 +1790,22 @@ mod tests {
     }
 
     #[test]
-    fn the_views_follow_the_title_as_its_meta_and_give_way_whole_when_the_row_is_short() {
+    fn the_views_follow_the_title_as_its_meta_and_shorten_to_initials_before_they_drop() {
         let (_world, mut app) = pending_push();
         let wide = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
-            wide[1].starts_with("┏ changes · 2 · CHANGES · mappings · config ━"),
+            wide[1].starts_with("┏ 2 changes · CHANGES · mappings · config ━"),
             "{}",
             wide[1]
         );
         let narrow = draw(&mut app, &Palette::plain(), 40, 12);
-        assert!(narrow[1].starts_with("┏ changes · 2 ━"), "{}", narrow[1]);
-        assert!(!narrow[1].contains("mappings"), "{}", narrow[1]);
+        assert!(
+            narrow[1].starts_with("┏ 2 changes · CHANGES · m · c ━"),
+            "{}",
+            narrow[1]
+        );
+        let floor = draw(&mut app, &Palette::plain(), 24, 12);
+        assert!(floor[1].starts_with("┏ 2 changes ━"), "{}", floor[1]);
     }
 
     #[test]
@@ -1410,7 +1825,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tables_header_is_uppercase_in_bold_secondary_text() {
+    fn a_tables_header_is_uppercase_in_the_accent_and_bold() {
         let (_world, mut app) = pending_push();
         let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
         press(&mut app, "\t");
@@ -1425,18 +1840,16 @@ mod tests {
         assert!(header.contains("SOURCE"), "{header}");
         let at = 1 + header.find("SOURCE").unwrap() as u16;
         assert!(buffer[(at, 2)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(at, 2)].fg, cli_ui::Theme::text_secondary(&palette));
+        assert_eq!(buffer[(at, 2)].fg, cli_ui::Theme::accent(&palette));
     }
 
     #[test]
-    fn while_a_filter_is_typed_the_footer_is_the_shared_search_prompts() {
+    fn while_a_filter_is_typed_the_footer_names_the_two_ways_out() {
         let (_world, mut app) = pending_push();
         press(&mut app, "/z");
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
-        assert_eq!(
-            lines[19],
-            search_hints(&Palette::plain()).to_string().trim_end()
-        );
+        assert!(lines[19].contains("enter") && lines[19].contains("keep"));
+        assert!(lines[19].contains("esc") && lines[19].contains("clear"));
         assert!(lines[1].contains("· /z▊"), "{}", lines[1]);
     }
 
@@ -1508,17 +1921,20 @@ mod tests {
     #[test]
     fn the_footer_is_equal_slots_that_shorten_together_then_lose_hints_by_rank() {
         let (_world, mut app) = pending_push();
-        let full = draw(&mut app, &Palette::plain(), 100, 20);
+        let at = |app: &mut App, width: u16| draw(app, &Palette::plain(), width, 20)[19].clone();
         assert_eq!(
-            full[19],
-            "  j/k   move       a    apply    space  tick     enter  diff       r    reverse    ?    keys"
+            [
+                at(&mut app, 100),
+                at(&mut app, 70),
+                at(&mut app, 40),
+                at(&mut app, 30)
+            ],
+            [
+                "  j/k   move     space  tick       a    apply      /    filter     ?    keys",
+                "  j/k   move space  tick   a    do     /    find   ?    keys",
+                "  j/k    space     a       /       ?",
+                "  j/k      a       ?",
+            ]
         );
-        let short = draw(&mut app, &Palette::plain(), 80, 20);
-        assert_eq!(
-            short[19],
-            "  j/k   move   a    do   space  tick enter  diff   r    back   ?    keys"
-        );
-        let keys = draw(&mut app, &Palette::plain(), 50, 20);
-        assert_eq!(keys[19], "  j/k      a     space   enter     r       ?");
     }
 }

@@ -78,7 +78,6 @@ Not there yet:
 
 - **Prebuilt binaries & installers** — a Homebrew tap and archives are planned; for now, build from source (see [Installation](#installation)).
 - **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented.
-- **An interactive surface for `watch`** — the live-sync daemon streams plain lines.
 
 ## Requirements
 
@@ -155,7 +154,7 @@ It reads the **same** configuration earlier versions do — `$DOTSYNC_CONFIG`, e
   dotsync pull --apply [flags]
   ```
 
-- **watch** — Continuously monitor your mapping sources and live-sync changes local -> mirror until interrupted (Ctrl+C). It watches the source side of every valid `[[sync.*]]`/`[[push.mappings]]` mapping plus any `[[watch.mappings]]`, recursing into subdirectories and picking up newly created ones. It supports the same output flags as push/pull and honours `--create-dest` at startup, but never prompts interactively — the daemon loop must not block on input.
+- **watch** — Continuously monitor your mapping sources and live-sync changes local -> mirror until interrupted (Ctrl+C). It watches the source side of every valid `[[sync.*]]`/`[[push.mappings]]` mapping plus any `[[watch.mappings]]`, recursing into subdirectories and picking up newly created ones. It supports the same output flags as push/pull and honours `--create-dest` at startup, but never prompts interactively — the daemon loop must not block on input. On an interactive terminal it is a screen: the events newest first, each with its time and a file copied again right after itself counted on one row, beside the mappings it listens to; `ctrl+c` or `q` stops it and leaves one line saying what it did, then every error. A pipe, `--quiet` and `--no-tui` get the plain stream.
   ```sh
   dotsync watch [flags]
   ```
@@ -181,6 +180,11 @@ It reads the **same** configuration earlier versions do — `$DOTSYNC_CONFIG`, e
 - **drift** — The headless twin of the Drift view: one line a file the two sides disagree on, then one line a mirror repository. See [Switching machines](#switching-machines).
   ```sh
   dotsync drift [--json] [--fetch]
+  ```
+
+- **mappings** — The headless twin of the Mappings view: one line a mapping, its flags (`!` force, `>` only, `x` ignore, `@` hooks, `?` invalid, `-` for none), its scope, its path and its destination, `-` when that is the path again under the other root.
+  ```sh
+  dotsync mappings [--json]
   ```
 
 - **palette** — Print the colour decisions the screen is drawn with, at the depth this terminal gets.
@@ -238,20 +242,28 @@ dotsync diff '*.lua'                    # preview only the Lua files
 On an interactive terminal, `status`, `diff`, `push`, and `pull` (in preview mode) open a full-screen cockpit instead of printing lines.
 
 ```
-dotsync  ›  status    ~/Code/dotfiles/dotsync/dotsync.mbp.toml          1 push 2 pull 1 conflict
-┏ drift · 4 · DRIFT · mappings · config ━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┌ pull would change · +1 -0 ────────────┐
-┃! dotfiles is 2 commits behind origin/main: git pull there before…┃│leans   pull — changed in the mirror …  │
-┃  [ ] conflict $XDG_CONFIG_HOME/zsh/.zshrc                        ┃│machine ~/.config/nvim/init.lua         │
-┃  [ ] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                   ┃│mirror  ~/Code/dotfiles/…/nvim/init.lua │
-┃▌ [ ] pull     $XDG_CONFIG_HOME/nvim/init.lua                     ┃│                                        │
-┃  [ ] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh               ┃│@@ -1 +1,2 @@                           │
-┃                                                                  ┃│ set number                             │
-┃                                                                  ┃│+set relativenumber                     │
-┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛└────────────────────────────────────────┘
-  j/k   move       a    sync       p    push       l    pull     enter  diff       ?    keys
+dotsync  ›  status                                   1 push · 2 pull · 1 conflict
+┏ 4 files · DRIFT · mappings · config ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ ! the mirror is 2 commits behind origin/main — pull the repository first       ┃
+┃   [ ] conflict $XDG_CONFIG_HOME/zsh/.zshrc                                     ┃
+┃   [ ] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                                ┃
+┃ ▌ [ ] pull     $XDG_CONFIG_HOME/nvim/init.lua                                  ┃
+┃   [ ] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh                            ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+┌ detail · d closes ─────────────────────────────────────────────────────────────┐
+│ path     $XDG_CONFIG_HOME/nvim/init.lua                                        │
+│ lean     pull — the mirror is ahead; a pull would carry it to the machine      │
+│ why      the mirror changed since the last sync                                │
+│ mapping  config  nvim                                                          │
+│                                                                                │
+│ diff     @@ -1 +1,2 @@                                                         │
+│           set number                                                           │
+│          +set relativenumber                                                   │
+└────────────────────────────────────────────────────────────────────────────────┘
+  j/k   move   space  tick     a    apply   p/l   send     /    filter   ?    keys
 ```
 
-**The frame** is one header row, a body of bordered panels and one footer row. The header names the command and the configuration file, and carries counts that stand on every view: the changes by kind, or how many files lean each way, and how many mappings are invalid.
+**The frame** is one header row, a body of bordered panels and one footer row. The header names the command and the configuration file, and carries counts that stand on every view, each spelled with its word: the changes by kind, or how many files lean each way, and how many mappings are invalid. The main panel's title counts its rows, `4 files` or `12 changes`.
 
 **The views** are named after the panel's title, the one shown in capitals:
 
@@ -260,9 +272,9 @@ dotsync  ›  status    ~/Code/dotfiles/dotsync/dotsync.mbp.toml          1 push
 - **Mappings** shows each mapping **by scope**: the `$VAR` root both sides live under becomes a column (`config` is `$XDG_CONFIG_HOME` ↔ `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the source path again. Each flag has its own column.
 - **Config** lists the resolved options, every variable the mappings name with the value it resolves to and where that value comes from, the mirror's git repositories, and the hooks a run would fire.
 
-**The pane** follows the cursor: what is known about the row and, for a file, the unified diff of what would change. It sits beside the list on a wide terminal and below it on a tall one; `enter` gives it the whole screen, scrollable.
+**The detail panel** follows the cursor: the row's path, its kind or the way it leans and what that means, the mapping it belongs to and, for a file, the unified diff of what would change. Both panels are as tall as their rows. It sits beside the list on a wide terminal and below it on a tall one; `d` closes it and opens it again, and `enter` gives it the whole screen, scrollable.
 
-**Applying.** Tick rows with `space`, then `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row. A confirmation states how many files go which way, and only `y` proceeds. A pull backs up each file it overwrites first, and a mapping's hooks run for the files of it that changed.
+**Applying.** Tick rows with `space`, then `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row. A confirmation states how many files go each way and how many are left alone, and only `y` proceeds; any other key cancels. A pull backs up each file it overwrites first, and a mapping's hooks run for the files of it that changed.
 
 - In **Changes**, `r` sends a row *against* the run's direction: on a push it keeps the mirror's version of a file instead.
 - In **Drift**, `a` sends each row the way it leans and leaves a `conflict` or `differs` row alone; `p` and `l` send the row as a push or a pull, whichever way it leans.
@@ -272,11 +284,11 @@ dotsync  ›  status    ~/Code/dotfiles/dotsync/dotsync.mbp.toml          1 push
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↓` / `↑` | move the cursor |
-| `gg` / `G`, `home` / `end` | first / last row |
+| `g` / `G`, `home` / `end` | first / last row |
 | `tab` / `shift+tab`, `1`–`4` | next / previous view, or a view by its place |
 | `/` | filter the view; `enter` keeps the query, `esc` clears it |
-| `enter` or `d` | the row's detail and content diff, full screen; `esc` returns |
-| `v` | show or hide the pane |
+| `d` | close or open the detail panel |
+| `enter` | the row's detail and content diff, full screen; `esc` returns |
 | `space` | tick the row for the next apply |
 | `a` / `A` | apply the ticked rows (or the cursor's) / every row |
 | `r` | Changes: apply against the run's direction |
