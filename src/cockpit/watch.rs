@@ -280,9 +280,48 @@ pub fn render(
         0
     };
 
+    // An error the events no longer show is pinned above them, so it never
+    // scrolls away unseen.
+    let is_error = |row: &Row| matches!(row.what, What::CopyFailed(_) | What::WatchError(_));
+    let shown = (body.height as usize).saturating_sub(2);
+    let gone: Vec<&Row> = log
+        .rows
+        .iter()
+        .skip(shown.saturating_sub(5))
+        .filter(|row| is_error(row))
+        .take(3)
+        .collect();
+    let pinned = if log.rows.len() > shown && !gone.is_empty() && body.height >= 9 {
+        gone.len() as u16 + 2
+    } else {
+        0
+    };
+    if pinned > 0 {
+        let area = Rect {
+            width: body.width - side_width,
+            height: pinned,
+            ..body
+        };
+        let block = panel("errors", Focus::Idle, palette);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        draw_title_meta(
+            frame,
+            area,
+            "errors",
+            &log.errors.to_string(),
+            palette.muted(),
+        );
+        let lines: Vec<Line> = gone
+            .iter()
+            .map(|row| event_row(row, inner.width as usize, palette))
+            .collect();
+        frame.render_widget(Paragraph::new(lines), inner);
+    }
     let events = Rect {
+        y: body.y + pinned,
         width: body.width - side_width,
-        height: ((log.rows.len().max(1) + 2) as u16).min(body.height),
+        height: ((log.rows.len().max(1) + 2) as u16).min(body.height - pinned),
         ..body
     };
     let block = panel("events", Focus::Idle, palette);
@@ -490,6 +529,29 @@ mod tests {
             "{}",
             lines[4]
         );
+    }
+
+    #[test]
+    fn an_error_the_events_no_longer_show_is_pinned_above_them() {
+        let mut log = Log::default();
+        log.record(
+            "14:09:01",
+            Happened::WatchError {
+                cause: "too many open files".to_string(),
+            },
+        );
+        for at in 0..30 {
+            log.record(&format!("15:00:{at:02}"), copied(&format!("$A/file-{at}")));
+        }
+        let lines = drawn(&log, 90);
+        assert!(lines[1].contains(" errors · 1 "), "{}", lines[1]);
+        assert!(lines[2].contains("14:09:01  x watch error"), "{}", lines[2]);
+        assert!(
+            lines[4].contains(" events · 30 copied · 1 error "),
+            "{}",
+            lines[4]
+        );
+        assert!(lines[5].contains("15:00:29"), "{}", lines[5]);
     }
 
     #[test]
