@@ -457,7 +457,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         .iter()
         .map(|line| match line {
             ConfigLine::Pair(key, _) => width(key),
-            ConfigLine::Heading(_) => 0,
+            ConfigLine::Heading(_) | ConfigLine::Gap => 0,
         })
         .max()
         .unwrap_or(0)
@@ -585,6 +585,7 @@ fn config_row(
     palette: &Palette,
 ) -> Line<'static> {
     match line {
+        ConfigLine::Gap => Line::raw(""),
         ConfigLine::Heading(text) => Line::from(Span::styled(*text, heading(palette))),
         ConfigLine::Pair(key, value) => {
             let mut spans = Vec::new();

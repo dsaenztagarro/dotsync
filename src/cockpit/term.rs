@@ -112,16 +112,23 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
         Ok(snapshot) => app.replace(snapshot),
         Err(error) => app.fail(error.to_string()),
     }
+    let left: Vec<String> = std::mem::take(&mut app.left_alone)
+        .into_iter()
+        .map(|(lean, count)| format!("{count} {}", lean.word()))
+        .collect();
     match broke {
         Some(what) => app.notify(Level::Error, what),
-        None => app.notify(
-            Level::Success,
-            format!(
+        None => {
+            let mut said = format!(
                 "{written} file{} written: {}",
                 crate::plan::plural(written),
                 by_direction.join(", ")
-            ),
-        ),
+            );
+            if !left.is_empty() {
+                said.push_str(&format!(" — {} left alone", left.join(", ")));
+            }
+            app.notify(Level::Success, said);
+        }
     }
     Ok(())
 }

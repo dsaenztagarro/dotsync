@@ -271,3 +271,28 @@ fn a_pipe_gets_the_plain_lines_for_a_missing_configuration_and_for_setup() {
         "{written:?}"
     );
 }
+
+#[test]
+fn mappings_prints_one_line_a_mapping_with_its_flags_scope_path_and_destination() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"cache\"]\n\n[[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$ROOT/mirror/home\"\n",
+    );
+    world.write("mirror/home/kept", "");
+    let output = world.run(&["mappings"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert_eq!(rows[0][0], "!x", "{text}");
+    assert_eq!(rows[1][0], "-", "{text}");
+    assert!(rows.iter().all(|row| row.len() == 4), "{text}");
+    assert!(!text.contains('\u{1b}'), "a pipe gets no escape");
+
+    let json = world.run(&["mappings", "--json"]);
+    let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(parsed["mappings"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["mappings"][0]["flags"], "!x");
+}

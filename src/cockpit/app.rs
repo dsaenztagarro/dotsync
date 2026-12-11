@@ -69,6 +69,8 @@ pub enum Effect {
 /// One line of the Config view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigLine {
+    /// The blank row between two sections.
+    Gap,
     Heading(&'static str),
     Pair(String, String),
 }
@@ -103,6 +105,8 @@ pub struct App {
     pub notified: u64,
     /// What this session applied, for the line left behind on exit.
     pub applied: Vec<String>,
+    /// Rows the confirmed apply leaves alone, by lean, for its notice.
+    pub left_alone: Vec<(Lean, usize)>,
     diffs: HashMap<(String, String), FileDiff>,
 }
 
@@ -130,6 +134,7 @@ impl App {
             failure: None,
             notified: 0,
             applied: Vec::new(),
+            left_alone: Vec::new(),
             diffs: HashMap::new(),
         }
     }
@@ -184,6 +189,9 @@ impl App {
     pub fn config_lines(&self) -> Vec<ConfigLine> {
         let mut lines = Vec::new();
         for section in &self.snapshot.sections {
+            if !lines.is_empty() {
+                lines.push(ConfigLine::Gap);
+            }
             lines.push(ConfigLine::Heading(section.heading));
             for (key, value) in &section.rows {
                 lines.push(ConfigLine::Pair(key.clone(), value.clone()));
@@ -256,6 +264,7 @@ impl App {
                     .iter()
                     .enumerate()
                     .filter(|(_, line)| match line {
+                        ConfigLine::Gap => self.search.is_empty(),
                         ConfigLine::Heading(_) => true,
                         ConfigLine::Pair(key, value) => self.matches(&[key, value]),
                     })
@@ -281,13 +290,44 @@ impl App {
 
     pub fn cursor(&self) -> usize {
         let last = self.visible().len().saturating_sub(1);
-        self.cursors[self.current().slot()].min(last)
+        let at = self.cursors[self.current().slot()].min(last);
+        self.resting(at, 1).unwrap_or(at)
+    }
+
+    /// The nearest row from `at`, looking `step` rows at a time and then the
+    /// other way, that the cursor may rest on. In the Config view that is a
+    /// setting, never a section's heading or the gap above it.
+    fn resting(&self, at: usize, step: isize) -> Option<usize> {
+        if self.current() != Tab::Config {
+            return Some(at);
+        }
+        let lines = self.config_lines();
+        let visible = self.visible();
+        let rests = |at: isize| {
+            usize::try_from(at)
+                .ok()
+                .and_then(|at| visible.get(at))
+                .is_some_and(|line| matches!(lines[*line], ConfigLine::Pair(..)))
+        };
+        [step, -step].into_iter().find_map(|step| {
+            let mut probe = at as isize;
+            while probe >= 0 && (probe as usize) < visible.len() {
+                if rests(probe) {
+                    return Some(probe as usize);
+                }
+                probe += step;
+            }
+            None
+        })
     }
 
     fn move_cursor(&mut self, to: isize) {
         let last = self.visible().len().saturating_sub(1) as isize;
+        let from = self.cursor() as isize;
+        let at = to.clamp(0, last.max(0)) as usize;
+        let step = if to < from { -1 } else { 1 };
         let slot = self.current().slot();
-        self.cursors[slot] = to.clamp(0, last.max(0)) as usize;
+        self.cursors[slot] = self.resting(at, step).unwrap_or(at);
     }
 
     pub fn selected(&self) -> Selected<'_> {
@@ -502,8 +542,13 @@ impl App {
             return Some(Effect::Quit);
         }
 
-        if let Mode::Confirm { requests, .. } = &self.mode {
+        if let Mode::Confirm { requests, left, .. } = &self.mode {
             let effect = (key.code == KeyCode::Char('y')).then(|| Effect::Apply(requests.clone()));
+            self.left_alone = if effect.is_some() {
+                left.clone()
+            } else {
+                Vec::new()
+            };
             if effect.is_none() {
                 self.notify(Level::Info, "nothing was written");
             }
@@ -862,6 +907,28 @@ pub(crate) mod tests {
         carry_out(&session, &mut app, effect);
 
         assert_eq!(world.read("local/f"), "theirs");
+    }
+
+    #[test]
+    fn in_the_config_view_the_cursor_rests_on_settings_and_steps_over_headings() {
+        let world = World::new();
+        world.write("local/f", "x");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\t\t");
+        assert_eq!(app.current(), Tab::Config);
+        let lines = app.config_lines();
+        let rests_on_a_setting =
+            |app: &App| matches!(lines[app.visible()[app.cursor()]], ConfigLine::Pair(..));
+        assert!(rests_on_a_setting(&app), "the first row is a heading");
+        for _ in 0..lines.len() {
+            press(&mut app, "j");
+            assert!(rests_on_a_setting(&app));
+        }
+        for _ in 0..lines.len() {
+            press(&mut app, "k");
+            assert!(rests_on_a_setting(&app));
+        }
+        assert!(lines.contains(&ConfigLine::Gap), "sections are set apart");
     }
 
     #[test]

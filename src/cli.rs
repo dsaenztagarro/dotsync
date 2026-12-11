@@ -55,6 +55,8 @@ enum Command {
     Status(SyncArgs),
     /// Print each file machine and mirror disagree on, and which way it leans
     Drift(DriftArgs),
+    /// Print each mapping: its flags, its scope, its path and where it goes
+    Mappings(MappingsArgs),
     /// Watch sources and sync changes live (Ctrl+C to exit)
     Watch(SyncArgs),
     /// Write a starter configuration file
@@ -217,6 +219,7 @@ pub fn main() -> i32 {
             &env,
         ),
         Command::Drift(args) => drift_verb(&args, &env),
+        Command::Mappings(args) => mappings_verb(&args, &env),
         Command::Watch(args) => watch_verb(&args, &env),
         Command::Setup(args) => setup(&args, &env),
         Command::Palette(args) => palette_verb(&args, &env),
@@ -512,6 +515,97 @@ fn setup_outcome(
             )
         }
     }
+}
+
+#[derive(Args)]
+struct MappingsArgs {
+    /// Path to the config file
+    #[arg(short, long)]
+    config: Option<String>,
+    /// Print one JSON object instead of lines
+    #[arg(long)]
+    json: bool,
+}
+
+/// `dotsync mappings`: one line a mapping, `<flags> <scope> <path>
+/// <destination>`, in columns. The flags are one character each (`!` force,
+/// `>` only, `x` ignore, `@` hooks, `?` invalid), and `-` stands for no flag
+/// and for a destination that is the path again under the other root.
+fn mappings_verb(args: &MappingsArgs, env: &Env) -> i32 {
+    let path = args
+        .config
+        .clone()
+        .unwrap_or_else(|| config::default_path(env));
+    let config = match Config::load(&path, Direction::Push, env) {
+        Ok(config) => config,
+        Err(error) => return config_failed(&error, env),
+    };
+    let views: Vec<cockpit::MappingView> = config
+        .mappings()
+        .iter()
+        .map(cockpit::MappingView::of)
+        .collect();
+    let flags = |view: &cockpit::MappingView| -> String {
+        let set: String = [
+            (view.flags.force, '!'),
+            (view.flags.only, '>'),
+            (view.flags.ignore, 'x'),
+            (view.flags.hooks, '@'),
+            (view.flags.invalid, '?'),
+        ]
+        .into_iter()
+        .filter_map(|(on, mark)| on.then_some(mark))
+        .collect();
+        if set.is_empty() { "-".to_string() } else { set }
+    };
+    if args.json {
+        let rows: Vec<_> = views
+            .iter()
+            .map(|view| {
+                json!({
+                    "flags": flags(view),
+                    "scope": view.scope.label,
+                    "path": view.scope.path,
+                    "destination": view.scope.dest,
+                    "src": view.real_src,
+                    "dest": view.real_dest,
+                    "invalid": view.invalid.as_ref().map(|(reason, _)| reason),
+                })
+            })
+            .collect();
+        println!("{}", json!({ "mappings": rows }));
+        return EXIT_OK;
+    }
+    let palette = palette_for(Some(&config), env, io::stdout().is_terminal());
+    let cells: Vec<[String; 4]> = views
+        .iter()
+        .map(|view| {
+            [
+                flags(view),
+                view.scope.label.replace(' ', ""),
+                view.scope.path.clone(),
+                view.scope.dest.clone().unwrap_or_else(|| "-".to_string()),
+            ]
+        })
+        .collect();
+    let widest = |at: usize| {
+        cells
+            .iter()
+            .map(|row| row[at].chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let (flag_width, scope_width, path_width) = (widest(0), widest(1), widest(2));
+    for (view, [flags, scope, path, dest]) in views.iter().zip(&cells) {
+        let line =
+            format!("{flags:<flag_width$}  {scope:<scope_width$}  {path:<path_width$}  {dest}");
+        if view.flags.invalid {
+            println!("{}", palette.paint(tokens::FLAG_INVALID, &line));
+        } else {
+            println!("{line}");
+        }
+    }
+    EXIT_OK
 }
 
 fn presence_word(presence: Presence) -> &'static str {

@@ -183,6 +183,11 @@ It reads the **same** configuration earlier versions do — `$DOTSYNC_CONFIG`, e
   dotsync drift [--json] [--fetch]
   ```
 
+- **mappings** — The headless twin of the Mappings view: one line a mapping, its flags (`!` force, `>` only, `x` ignore, `@` hooks, `?` invalid, `-` for none), its scope, its path and its destination, `-` when that is the path again under the other root.
+  ```sh
+  dotsync mappings [--json]
+  ```
+
 - **palette** — Print the colour decisions the screen is drawn with, at the depth this terminal gets.
   ```sh
   dotsync palette [--json]
