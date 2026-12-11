@@ -51,6 +51,8 @@ pub enum Mode {
     Confirm {
         requests: Vec<Request>,
         sentence: String,
+        /// Rows chosen that lean neither way, by lean, which the apply leaves alone.
+        left: Vec<(Lean, usize)>,
     },
 }
 
@@ -101,7 +103,6 @@ pub struct App {
     pub notified: u64,
     /// What this session applied, for the line left behind on exit.
     pub applied: Vec<String>,
-    pending_g: bool,
     diffs: HashMap<(String, String), FileDiff>,
 }
 
@@ -129,7 +130,6 @@ impl App {
             failure: None,
             notified: 0,
             applied: Vec::new(),
-            pending_g: false,
             diffs: HashMap::new(),
         }
     }
@@ -398,7 +398,8 @@ impl App {
         }
     }
 
-    fn confirm(&mut self, requests: Vec<Request>, skipped: usize) {
+    fn confirm(&mut self, requests: Vec<Request>, left: Vec<(Lean, usize)>) {
+        let skipped: usize = left.iter().map(|(_, count)| count).sum();
         let requests: Vec<Request> = requests
             .into_iter()
             .filter(|request| !request.rows.is_empty())
@@ -431,7 +432,11 @@ impl App {
         if skipped > 0 {
             sentence.push_str(&format!(", leaving {skipped} with no direction"));
         }
-        self.mode = Mode::Confirm { requests, sentence };
+        self.mode = Mode::Confirm {
+            requests,
+            sentence,
+            left,
+        };
     }
 
     /// The run's rows in the run's direction, or turned around.
@@ -448,7 +453,7 @@ impl App {
             (chosen.into_iter().cloned().collect(), direction)
         };
         if rows.is_empty() && turn_around {
-            self.notify(Level::Info, "source-only file — nothing to take");
+            self.notify(Level::Warning, "can't keep the destination's version");
             return;
         }
         self.confirm(
@@ -457,14 +462,14 @@ impl App {
                 rows,
                 two_way: false,
             }],
-            0,
+            Vec::new(),
         );
     }
 
     /// Drift rows each in the direction they lean, or all in the one given.
     fn apply_drift(&mut self, all: bool, forced: Option<Direction>) {
         let chosen = self.drift_chosen(all);
-        let mut skipped = 0;
+        let mut left: Vec<(Lean, usize)> = Vec::new();
         let mut requests: Vec<Request> = [Direction::Push, Direction::Pull]
             .into_iter()
             .map(|direction| Request {
@@ -483,22 +488,24 @@ impl App {
             match direction.and_then(|direction| Some((direction, directed(row, direction)?))) {
                 Some((Direction::Push, change)) => requests[0].rows.push(change),
                 Some((Direction::Pull, change)) => requests[1].rows.push(change),
-                None => skipped += 1,
+                None => match left.iter_mut().find(|(lean, _)| *lean == row.lean) {
+                    Some((_, count)) => *count += 1,
+                    None => left.push((row.lean, 1)),
+                },
             }
         }
-        self.confirm(requests, skipped);
+        self.confirm(requests, left);
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Effect> {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Effect::Quit);
         }
-        let pending_g = std::mem::take(&mut self.pending_g);
 
         if let Mode::Confirm { requests, .. } = &self.mode {
             let effect = (key.code == KeyCode::Char('y')).then(|| Effect::Apply(requests.clone()));
             if effect.is_none() {
-                self.notify(Level::Info, "cancelled — nothing was written");
+                self.notify(Level::Info, "nothing was written");
             }
             self.mode = Mode::List;
             return effect;
@@ -558,8 +565,7 @@ impl App {
             KeyCode::PageUp => self.move_cursor(cursor - 15),
             KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Home => self.move_cursor(0),
-            KeyCode::Char('g') if pending_g => self.move_cursor(0),
-            KeyCode::Char('g') => self.pending_g = true,
+            KeyCode::Char('g') => self.move_cursor(0),
             KeyCode::Tab => self.tab = (self.tab + 1) % self.tabs.len(),
             KeyCode::BackTab => self.tab = (self.tab + self.tabs.len() - 1) % self.tabs.len(),
             KeyCode::Char(digit @ '1'..='4') => {
@@ -579,10 +585,10 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.mode = Mode::Keys,
-            KeyCode::Char('v') => self.preview = !self.preview,
+            KeyCode::Char('d') => self.preview = !self.preview,
             KeyCode::Char('R') => return Some(Effect::Refresh { fetch: false }),
             KeyCode::Char('f') => return Some(Effect::Refresh { fetch: true }),
-            KeyCode::Enter | KeyCode::Char('d') => {
+            KeyCode::Enter => {
                 if !matches!(self.selected(), Selected::None) {
                     self.mode = Mode::Describe { scroll: 0 };
                 }
@@ -637,43 +643,41 @@ impl App {
             return vec![Hint::fixed("R", "retry"), QUIT];
         }
         match (&self.mode, self.current()) {
-            (Mode::Confirm { .. }, _) => {
-                vec![Hint::fixed("y", "apply"), Hint::fixed("esc", "cancel")]
-            }
+            (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
             (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
             (Mode::Describe { .. }, _) => vec![
                 Hint::fixed("j/k", "scroll"),
-                Hint::ranked("J/K", "next", "next", 1),
                 Hint::fixed("esc", "back"),
                 KEYS,
             ],
             (Mode::List, Tab::Changes) => vec![
                 MOVE,
-                Hint::ranked("a", "apply", "do", 4),
                 Hint::ranked("space", "tick", "tick", 3),
-                Hint::ranked("enter", "diff", "diff", 2),
-                Hint::ranked("r", "reverse", "back", 1),
+                Hint::ranked("a", "apply", "do", 4),
+                Hint::ranked("/", "filter", "find", 2),
                 KEYS,
             ],
             (Mode::List, Tab::Drift) => vec![
                 MOVE,
-                Hint::ranked("a", "sync", "sync", 4),
-                Hint::ranked("p", "push", "push", 3),
-                Hint::ranked("l", "pull", "pull", 2),
-                Hint::ranked("enter", "diff", "diff", 1),
+                Hint::ranked("space", "tick", "tick", 3),
+                Hint::ranked("a", "apply", "do", 5),
+                Hint::ranked("p/l", "send", "send", 4),
+                Hint::ranked("/", "filter", "find", 2),
                 KEYS,
             ],
             (Mode::List, Tab::Mappings) => vec![
                 MOVE,
-                Hint::ranked("enter", "detail", "info", 3),
-                Hint::ranked("/", "filter", "find", 2),
-                Hint::ranked("tab", "view", "view", 1),
+                Hint::ranked("/", "filter", "find", 4),
+                Hint::ranked("d", "detail", "info", 3),
+                Hint::ranked("tab", "switch", "view", 2),
+                Hint::ranked("q", "quit", "quit", 1),
                 KEYS,
             ],
             (Mode::List, Tab::Config) => vec![
                 MOVE,
-                Hint::ranked("/", "filter", "find", 2),
-                Hint::ranked("tab", "view", "view", 1),
+                Hint::ranked("/", "filter", "find", 3),
+                Hint::ranked("tab", "switch", "view", 2),
+                Hint::ranked("q", "quit", "quit", 1),
                 KEYS,
             ],
         }
@@ -870,7 +874,7 @@ pub(crate) mod tests {
         assert!(
             app.notification
                 .as_ref()
-                .is_some_and(|n| n.text == "source-only file — nothing to take")
+                .is_some_and(|n| n.text == "can't keep the destination's version")
         );
     }
 

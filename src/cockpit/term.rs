@@ -76,32 +76,53 @@ fn event_loop(terminal: &mut DefaultTerminal, session: &Session, app: &mut App) 
 }
 
 fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
-    let mut said = Vec::new();
-    let mut level = Level::Success;
+    let mut written = 0;
+    let mut by_direction = Vec::new();
+    let mut broke: Option<String> = None;
     for request in requests {
         let report = session.apply(&app.snapshot, request);
-        let summary = report.summary(request.direction);
-        app.applied.push(summary.clone());
-        said.push(summary);
-        if let Some((path, error)) = report.failures.first() {
-            level = Level::Error;
-            said.push(format!("{path}: {}", error.message()));
-        } else if let Some(hook) = report.hooks.iter().find(|hook| !hook.succeeded) {
-            level = Level::Warning;
-            said.push(format!("hook failed: {} — {}", hook.command, hook.stderr));
-        }
+        let mut line = report.summary(request.direction);
         if let Some(backup) = &report.backup {
-            said.push(format!(
-                "backup {}",
+            line.push_str(&format!(
+                ", backup {}",
                 paths::tilde(backup, session.config.env())
             ));
+        }
+        app.applied.push(line);
+        if report.changed() > 0 {
+            written += report.changed();
+            let verb = match request.direction {
+                crate::config::Direction::Push => "pushed",
+                crate::config::Direction::Pull => "pulled",
+            };
+            by_direction.push(format!("{} {verb}", report.changed()));
+        }
+        if broke.is_none() {
+            if let Some((path, _)) = report.failures.first() {
+                broke = Some(format!(
+                    "couldn't write {}",
+                    paths::tilde(path, session.config.env())
+                ));
+            } else if let Some(hook) = report.hooks.iter().find(|hook| !hook.succeeded) {
+                broke = Some(format!("hook failed: {}", hook.command));
+            }
         }
     }
     match session.snapshot(false) {
         Ok(snapshot) => app.replace(snapshot),
         Err(error) => app.fail(error.to_string()),
     }
-    app.notify(level, said.join(" · "));
+    match broke {
+        Some(what) => app.notify(Level::Error, what),
+        None => app.notify(
+            Level::Success,
+            format!(
+                "{written} file{} written: {}",
+                crate::plan::plural(written),
+                by_direction.join(", ")
+            ),
+        ),
+    }
     Ok(())
 }
 
