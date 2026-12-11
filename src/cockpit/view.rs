@@ -708,6 +708,15 @@ impl MappingsLayout {
         } else {
             layout.path = room.min(path + 2);
         }
+        // The counts stand at the right edge, so the field before them takes
+        // the room left over.
+        if layout.counts > 0 {
+            if layout.dest > 0 {
+                layout.dest = room - layout.path;
+            } else {
+                layout.path = room;
+            }
+        }
         layout
     }
 
@@ -845,6 +854,57 @@ fn selected_name(app: &App) -> Option<String> {
         Selected::Change(row) => Some(row.change.display.clone()),
         Selected::Drift(row) => Some(row.display.clone()),
     }
+}
+
+/// A detail row broken at spaces to `max` cells, each further row under the
+/// value column.
+fn wrapped(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
+    if line.width() <= max || max <= LABEL + 8 {
+        return vec![line];
+    }
+    let cells: Vec<(char, Style)> = line
+        .spans
+        .iter()
+        .flat_map(|span| span.content.chars().map(|c| (c, span.style)))
+        .collect();
+    let row = |cells: &[(char, Style)]| {
+        Line::from(
+            cells
+                .iter()
+                .map(|(c, style)| Span::styled(c.to_string(), *style))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut rows = Vec::new();
+    let mut rest = &cells[..];
+    let mut room = max;
+    while rest.len() > room {
+        let cut = rest[..room]
+            .iter()
+            .rposition(|(c, _)| *c == ' ')
+            .filter(|at| *at > if rows.is_empty() { LABEL } else { 0 })
+            .unwrap_or(room);
+        let mut head: Vec<(char, Style)> = Vec::new();
+        if !rows.is_empty() {
+            head.extend(std::iter::repeat_n((' ', Style::default()), LABEL));
+        }
+        head.extend_from_slice(&rest[..cut]);
+        rows.push(row(&head));
+        rest = &rest[cut..];
+        while rest.first().is_some_and(|(c, _)| *c == ' ') {
+            rest = &rest[1..];
+        }
+        room = max - LABEL;
+    }
+    if !rest.is_empty() {
+        let mut tail: Vec<(char, Style)> = Vec::new();
+        if !rows.is_empty() {
+            tail.extend(std::iter::repeat_n((' ', Style::default()), LABEL));
+        }
+        tail.extend_from_slice(rest);
+        rows.push(row(&tail));
+    }
+    rows
 }
 
 /// What each lean means for the next sync.
@@ -1027,6 +1087,12 @@ fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<
             lines
         }
     };
+    if !full {
+        lines = lines
+            .into_iter()
+            .flat_map(|line| wrapped(line, max))
+            .collect();
+    }
     if let Some((diff, _)) = app.diff()
         && !diff.lines.is_empty()
     {
@@ -1527,6 +1593,23 @@ mod tests {
         assert!(text.contains("p          send the row as a push"), "{text}");
         assert!(
             text.contains("pull       the mirror is ahead; a pull would carry it to the machine"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_long_detail_value_wraps_under_the_value_column_never_cut() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut app) = world.app("status");
+        let lines = draw(&mut app, &Palette::plain(), 60, 24);
+        let text = lines.join("\n");
+        assert!(
+            text.contains("│ lean     push — the machine is ahead; a push would       │"),
+            "{text}"
+        );
+        assert!(
+            text.contains("│          carry it to the mirror "),
             "{text}"
         );
     }

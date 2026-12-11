@@ -55,12 +55,23 @@ impl Outcome {
             .as_ref()
             .map(|excerpt| excerpt.file.as_str())
             .or(error.chain.last().map(String::as_str));
+        // A first file that names a source is a pointer, and the next file is
+        // the configuration it points at; every later one is an include.
+        let pointed = error.chain.len() > 1
+            && texts.iter().any(|(file, text)| {
+                file == &error.chain[0] && key_line(text, "source", 0).is_some()
+            });
         let mut facts: Vec<(&'static str, String)> = error
             .chain
             .iter()
             .enumerate()
             .map(|(at, file)| {
-                let label = if at == 0 { "file" } else { "reads" };
+                let label = match (at, pointed) {
+                    (0, true) => "pointer",
+                    (1, true) => "source",
+                    (0, false) => "file",
+                    _ => "include",
+                };
                 let mark = if Some(file.as_str()) == failing {
                     "  fails here"
                 } else {
@@ -432,11 +443,34 @@ mod tests {
             [
                 "x couldn't read the configuration",
                 "  file     ~/.config/dotsync.toml",
-                "  reads    ~/dotfiles/dotsync.toml  fails here",
+                "  include  ~/dotfiles/dotsync.toml  fails here",
                 "  problem  'include' must be a string path",
                 "stopped before reading a dotfile — nothing was changed",
             ]
         );
+    }
+
+    #[test]
+    fn a_first_file_that_names_a_source_is_called_the_pointer_and_the_next_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        std::fs::write(
+            at("pointer.toml"),
+            format!("source = \"{}\"\n", at("real.toml")),
+        )
+        .unwrap();
+        std::fs::write(at("real.toml"), "colour = 1\n").unwrap();
+        let error = ConfigError::key("Unknown key 'colour'. Valid keys are: sync")
+            .through(&[at("pointer.toml"), at("real.toml")]);
+        let lines = Outcome::config_error(&error, &env()).lines(&Palette::plain());
+        assert!(lines[1].starts_with("  pointer  "), "{lines:?}");
+        assert!(
+            lines[2].starts_with("  source   ") && lines[2].ends_with("fails here"),
+            "{lines:?}"
+        );
+        assert_eq!(lines[3], "  problem  Unknown key 'colour'");
+        assert_eq!(lines[4], "           1 │ colour = 1");
+        assert_eq!(lines[6], "  fix      use one of: sync");
     }
 
     fn file(text: &str) -> Vec<(String, String)> {
