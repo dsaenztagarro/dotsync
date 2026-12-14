@@ -1726,7 +1726,11 @@ mod tests {
             .find(|line| line.contains("apply ticked rows"))
             .expect("the apply key is listed");
         assert!(cut.contains("or…"), "{cut}");
-        assert!(lines.iter().any(|line| line.starts_with("│┏ keys")));
+        let top = lines
+            .iter()
+            .find(|line| line.contains("┏ keys"))
+            .expect("the key list is drawn");
+        assert!(!top.starts_with('┏'), "{top}");
     }
 
     #[test]
