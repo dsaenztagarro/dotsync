@@ -32,11 +32,12 @@ use crate::ui::{MIN_WIDTH, Palette, tokens};
 use super::app::{App, Applied, ConfigLine, Mode, Selected, Tab};
 use super::{MappingView, Request};
 
-/// The widest a pane beside the list grows, and the body width that affords
-/// one beside a list still wide enough to read.
-const PANE_BESIDE_FROM: u16 = 110;
-/// The body height from which a pane fits under the list.
-const PANE_BELOW_FROM: u16 = 16;
+/// The columns the list must leave spare for the detail to sit beside it.
+const PANE_BESIDE_SPARE: usize = 44;
+/// The terminal height under which the detail panel is not drawn.
+const PANE_FROM_ROWS: u16 = 12;
+/// The terminal height under which caveats and the column header give way.
+const TALL_FROM_ROWS: u16 = 10;
 /// The cells the label column of a row's detail takes.
 const LABEL: usize = 9;
 
@@ -103,26 +104,57 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         render_describe(frame, body, app, lines, palette);
         return;
     }
-    let pane = app.preview && described.is_some() && !app.loading && app.failure.is_none();
-    let beside = body.width >= PANE_BESIDE_FROM;
-    let pane_width = if beside {
-        body.width * 45 / 100
+    let tall = area.height >= TALL_FROM_ROWS;
+    let pane = app.preview
+        && described.is_some()
+        && !app.loading
+        && app.failure.is_none()
+        && area.height >= PANE_FROM_ROWS;
+    let cols = body.width as usize;
+    let spare = cols.saturating_sub(natural_width(app, palette));
+    let beside = spare >= PANE_BESIDE_SPARE;
+    let cap = if beside {
+        (cols * 2 / 5).min(spare - 1)
     } else {
-        body.width
+        cols
     };
     let lines = if pane {
-        detail(app, palette, pane_width.saturating_sub(4) as usize, false)
+        detail(app, palette, cap.saturating_sub(4), false)
     } else {
         Vec::new()
     };
-    let (list_area, pane_area) = split(body, pane, list_height(app), lines.len() as u16 + 2);
-    render_list(frame, list_area, app, palette);
+    let pane_width = if beside {
+        let widest = lines.iter().map(Line::width).max().unwrap_or(0);
+        (widest.max(20) + 4).min(cap) as u16
+    } else {
+        body.width
+    };
+    let fixed = 2
+        + shown_caveats(app, tall).len() as u16
+        + u16::from(tall && app.current() == Tab::Mappings);
+    let (list_area, pane_area) = split(
+        body,
+        pane.then_some(if beside { Pane::Beside } else { Pane::Below }),
+        pane_width,
+        (app.visible().len() as u16, fixed),
+        lines.len() as u16 + 2,
+    );
+    render_list(frame, list_area, app, tall, palette);
     if let Some(pane_area) = pane_area {
         let block = panel("detail", Focus::Idle, palette);
         let inner = block.inner(pane_area);
         frame.render_widget(block, pane_area);
         draw_title_meta(frame, pane_area, "detail", "d closes", palette.muted());
-        let shown: Vec<Line> = lines.into_iter().take(inner.height as usize).collect();
+        let room = inner.height as usize;
+        let mut shown: Vec<Line> = lines.clone();
+        if shown.len() > room {
+            let more = shown.len() - room + 1;
+            shown.truncate(room.saturating_sub(1));
+            shown.push(Line::styled(
+                format!("… {more} more · enter shows all"),
+                palette.muted(),
+            ));
+        }
         frame.render_widget(Paragraph::new(shown), inner);
     }
     match &app.mode {
@@ -134,47 +166,93 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     }
 }
 
-/// The rows the list would take if it could hug them: its records, its
-/// caveats, a column header and its two borders.
-fn list_height(app: &App) -> u16 {
-    let header = u16::from(app.current() == Tab::Mappings);
-    (app.visible().len() + shown_caveats(app).len()) as u16 + header + 2
+/// The columns the shown list needs to draw every row whole, borders and
+/// marker included.
+fn natural_width(app: &App, palette: &Palette) -> usize {
+    const ROOM: usize = 400;
+    let visible = app.visible();
+    let widest = match app.current() {
+        Tab::Changes => {
+            let rows = app.snapshot.changes.as_ref().expect("a changes view");
+            visible
+                .iter()
+                .map(|&at| change_row(&rows[at], false, ROOM, "", palette).width())
+                .max()
+        }
+        Tab::Drift => {
+            let rows = &app.snapshot.drift.as_ref().expect("a drift view").rows;
+            visible
+                .iter()
+                .map(|&at| drift_row(&rows[at], false, ROOM, "", palette).width())
+                .max()
+        }
+        Tab::Mappings => Some(MappingsLayout::of(app, &visible, ROOM, palette).natural),
+        Tab::Config => {
+            let config = app.config_lines();
+            visible
+                .iter()
+                .map(|&at| config_row(&config[at], ROOM / 2, ROOM, "", palette).width())
+                .max()
+        }
+    };
+    widest.unwrap_or(0).max(10) + 6
 }
 
-fn split(body: Rect, pane: bool, wanted: u16, pane_wanted: u16) -> (Rect, Option<Rect>) {
-    if !pane {
-        return (body, None);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Beside,
+    Below,
+}
+
+/// Where the list and the detail go. Beside, the detail takes its own width
+/// and hugs its rows while the list keeps the body's height. Below, both hug
+/// their rows; when they cannot, the list keeps five rows and the detail is
+/// cut, and a detail left with no row of its own is not drawn.
+fn split(
+    body: Rect,
+    pane: Option<Pane>,
+    pane_width: u16,
+    (rows, fixed): (u16, u16),
+    pane_wanted: u16,
+) -> (Rect, Option<Rect>) {
+    match pane {
+        None => (body, None),
+        Some(Pane::Beside) => {
+            let list = Rect {
+                width: body.width.saturating_sub(pane_width + 1),
+                ..body
+            };
+            let beside = Rect {
+                x: body.x + list.width + 1,
+                width: pane_width,
+                height: pane_wanted.min(body.height),
+                ..body
+            };
+            (list, Some(beside))
+        }
+        Some(Pane::Below) => {
+            let cap = body.height.saturating_sub(fixed).max(1);
+            let keep = rows.min(if rows > 4 { 5 } else { rows });
+            let mut shown = rows.min(cap.saturating_sub(pane_wanted));
+            if shown < keep {
+                shown = keep.min(cap);
+            }
+            let pane_height = pane_wanted.min(body.height.saturating_sub(fixed + shown));
+            if pane_height < 3 {
+                return (body, None);
+            }
+            let list = Rect {
+                height: shown + fixed,
+                ..body
+            };
+            let below = Rect {
+                y: body.y + list.height,
+                height: pane_height,
+                ..body
+            };
+            (list, Some(below))
+        }
     }
-    if body.width >= PANE_BESIDE_FROM {
-        let pane_width = body.width * 45 / 100;
-        let list = Rect {
-            width: body.width - pane_width,
-            ..body
-        };
-        let beside = Rect {
-            x: body.x + list.width,
-            width: pane_width,
-            ..body
-        };
-        return (list, Some(beside));
-    }
-    if body.height >= PANE_BELOW_FROM {
-        // Each panel hugs its rows; when both cannot, the list keeps at
-        // least half the body and the detail is cut.
-        let floor = pane_wanted.min(body.height / 2).max(3);
-        let list_height = wanted.clamp(3, body.height - floor);
-        let list = Rect {
-            height: list_height,
-            ..body
-        };
-        let below = Rect {
-            y: body.y + list_height,
-            height: pane_wanted.min(body.height - list_height),
-            ..body
-        };
-        return (list, Some(below));
-    }
-    (body, None)
 }
 
 /// The counts that stand in the header on every view, each spelled with its
@@ -325,8 +403,8 @@ pub(super) fn draw_title_meta(
     true
 }
 
-fn shown_caveats(app: &App) -> Vec<String> {
-    if app.tab == 0 {
+fn shown_caveats(app: &App, tall: bool) -> Vec<String> {
+    if app.tab == 0 && tall {
         app.snapshot.caveats.iter().take(3).cloned().collect()
     } else {
         Vec::new()
@@ -361,7 +439,7 @@ fn noun(tab: Tab, count: usize) -> &'static str {
     }
 }
 
-fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
+fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &Palette) {
     let visible = app.visible();
     let shown = app.visible_count();
     let base = if app.search.is_empty() {
@@ -373,7 +451,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let overlaid = !matches!(app.mode, Mode::List);
     let focus = if overlaid { Focus::Idle } else { Focus::Held };
     let title = title_with_query(&base, &app.search);
-    let mut block = panel(title.clone(), focus, palette);
+    let block = panel(title.clone(), focus, palette);
 
     // The count slot never lies: a read in flight and a read that failed
     // have counted nothing, so neither shows a number or the rows of the
@@ -399,7 +477,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
         return;
     }
 
-    let caveats = shown_caveats(app);
+    let caveats = shown_caveats(app, tall);
     if visible.is_empty() && caveats.is_empty() {
         let state = PanelState::Empty {
             hint: Some(empty_hint(app)),
@@ -411,15 +489,6 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
 
     let inner = block.inner(area);
     let cursor = app.cursor();
-    if visible.len() > inner.height as usize && !visible.is_empty() {
-        block = block.title_bottom(
-            Line::from(Span::styled(
-                format!(" row {} of {} ", cursor + 1, visible.len()),
-                palette.muted(),
-            ))
-            .alignment(Alignment::Right),
-        );
-    }
     frame.render_widget(block, area);
     draw_meta(frame, area, &title, app, palette);
 
@@ -455,14 +524,29 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
     let row_width = inner.width.saturating_sub(2) as usize;
     let query = app.search.query.as_str();
     let layout = MappingsLayout::of(app, &visible, row_width, palette);
-    if app.current() == Tab::Mappings && !visible.is_empty() {
+    if app.current() == Tab::Mappings && !visible.is_empty() && tall {
         take_row(vec![layout.header(palette)], frame);
     }
-    let rows_area = Rect {
+    let mut rows_area = Rect {
         y: top,
         height: (inner.y + inner.height).saturating_sub(top),
         ..inner
     };
+    // A list longer than its panel ends on the line saying where the cursor is.
+    if visible.len() > rows_area.height as usize && rows_area.height >= 2 {
+        rows_area.height -= 1;
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!("  row {} of {}", cursor + 1, visible.len()),
+                palette.muted(),
+            )),
+            Rect {
+                y: rows_area.y + rows_area.height,
+                height: 1,
+                ..rows_area
+            },
+        );
+    }
     if visible.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(empty_hint(app), palette.muted()))
@@ -649,6 +733,8 @@ struct MappingsLayout {
     path: usize,
     dest: usize,
     counts: usize,
+    /// The columns every field takes drawn whole, before any gives way.
+    natural: usize,
 }
 
 impl MappingsLayout {
@@ -660,6 +746,7 @@ impl MappingsLayout {
             path: 0,
             dest: 0,
             counts: 0,
+            natural: 0,
         };
         if app.current() != Tab::Mappings {
             return layout;
@@ -719,6 +806,7 @@ impl MappingsLayout {
         }
         let gutter = if layout.gutter { gutter_width } else { 0 };
         let room = max.saturating_sub(gutter + layout.scope + layout.counts);
+        layout.natural = gutter_width + layout.scope + path + 2 + dest + layout.counts;
         if dest > 0 && path + 2 + dest <= room {
             layout.path = path + 2;
             layout.dest = dest;
@@ -1576,6 +1664,37 @@ mod tests {
         let short = screen(&mut app, 80, 10);
         assert!(!short.contains("d closes"), "{short}");
         assert!(short.contains("2 changes"), "{short}");
+    }
+
+    #[test]
+    fn the_detail_goes_beside_only_with_columns_to_spare_and_hugs_its_rows_there() {
+        let (_world, mut app) = pending_push();
+        let wide = draw(&mut app, &Palette::plain(), 140, 30);
+        assert!(wide[1].contains("detail · d closes"), "{}", wide[1]);
+        let closed = wide
+            .iter()
+            .position(|line| line.ends_with('┘'))
+            .expect("the detail panel closes");
+        assert!(closed < 12, "the detail does not hug its rows: {closed}");
+        assert!(wide[28].starts_with('┗'), "{}", wide[28]);
+
+        let narrow = draw(&mut app, &Palette::plain(), 70, 30);
+        assert!(!narrow[1].contains("detail"), "{}", narrow[1]);
+        assert!(narrow.iter().any(|line| line.starts_with("┌ detail")));
+    }
+
+    #[test]
+    fn a_list_longer_than_its_panel_ends_on_the_line_saying_where_the_cursor_is() {
+        let world = World::new();
+        for at in 0..30 {
+            world.write(&format!("local/file{at:02}"), "x");
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "jj");
+        let lines = draw(&mut app, &Palette::plain(), 80, 11);
+        assert!(lines[8].contains("  row 3 of 30"), "{}", lines[8]);
+        assert!(lines[9].starts_with('┗'), "{}", lines[9]);
+        assert!(lines[7].contains("file05"), "{}", lines[7]);
     }
 
     #[test]

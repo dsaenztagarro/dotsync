@@ -10,6 +10,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **The detail panel takes only the room it needs.** It sits beside the list when the list leaves 44 columns spare, as wide as its own rows and at most two fifths of the terminal, and as tall as its rows; otherwise it goes below, both panels hugging their rows and the list keeping five. Under twelve rows it is not drawn, and under ten the caveats and the column header give way. A list longer than its panel ends on a line saying where the cursor is.
+
 - **An apply that did not go cleanly holds the screen.** When a write or a hook fails, the cockpit lists every write that failed with its cause and the advice for it, then every hook that ran with what a failed one printed, under one line saying how many of the files asked for were written. Any key returns to the list. It was one notice naming the first failure only.
 
 - **`dotsync watch` is a screen on an interactive terminal.** What it copied and when, newest first, with a removal saying the mirror's copy was kept and an error staying in view; beside it, the mappings it listens to and how many it could not watch. Stopping it leaves one line saying what it did over how long, then every error. A pipe, `--quiet` and `--no-tui` get the plain stream, unchanged.
