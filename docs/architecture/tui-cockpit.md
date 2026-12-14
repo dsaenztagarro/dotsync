@@ -40,7 +40,7 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
 
 **The overlays** are the confirmation and the key list, each centred on the body. The confirmation counts the files going each way and those a lean leaves alone; the key list names the view's own keys first and then what its marks mean. While either is up, or a filter is being typed, the footer names only the keys that leave it.
 
-**Applying** is `space` to tick, `a` for the ticked rows or the one under the cursor, `A` for all. In Changes `r` sends a row against the run's direction; in Drift `p` and `l` send it as a push or a pull, and `a` sends each row the way it leans. Every apply opens a confirmation that states how many files go which way, and only `y` proceeds.
+**Applying** is `space` to tick, `a` for the ticked rows or the one under the cursor, `A` for all. In Changes `r` sends a row against the run's direction; in Drift `p` and `l` send it as a push or a pull, and `a` sends each row the way it leans. Every apply opens a confirmation that states how many files go which way, and only `y` proceeds. A clean apply returns to the list with one notice; one where a write or a hook failed replaces the body with the result, each failed write with its cause and each hook with what it printed, until any key.
 
 **The layout** is solved each frame from the content and the width. In the mappings table a field gives way whole, in a fixed order, before a path is cut: the change counts, then the destination, then the flag gutter. A path is cut in its middle, keeping more of its tail. The footer is fixed slots of equal width: all of them shorten together, to short labels and then to keys alone, and past that hints leave whole by rank; motion and the key list never leave.
 

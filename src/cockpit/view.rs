@@ -27,9 +27,9 @@ use crate::ui::components::{
     Flags, caveat, change_count, change_mark, diff_line, flag_gutter, lean_word, path_cell, tick,
     truncate_middle, width,
 };
-use crate::ui::{MIN_WIDTH, Palette};
+use crate::ui::{MIN_WIDTH, Palette, tokens};
 
-use super::app::{App, ConfigLine, Mode, Selected, Tab};
+use super::app::{App, Applied, ConfigLine, Mode, Selected, Tab};
 use super::{MappingView, Request};
 
 /// The widest a pane beside the list grows, and the body width that affords
@@ -73,6 +73,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             footer_hints(&[("y", "apply"), ("any other key", "cancel")], palette)
         }
         Mode::Keys => footer_hints(&[("? esc", "close")], palette),
+        Mode::Done(_) => footer_hints(&[("any key", "back to the list")], palette),
         _ => footer_slots(&app.hints(), area.width as usize, palette),
     };
 
@@ -93,6 +94,10 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         return;
     }
 
+    if let Mode::Done(applied) = &app.mode {
+        render_done(frame, body, applied, palette);
+        return;
+    }
     if matches!(app.mode, Mode::Describe { .. }) {
         let lines = detail(app, palette, body.width.saturating_sub(4) as usize, true);
         render_describe(frame, body, app, lines, palette);
@@ -1221,6 +1226,82 @@ fn render_confirm(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// What an apply left unfinished: the writes that failed, each with its cause,
+/// then every hook that ran with what a failed one printed.
+fn render_done(frame: &mut Frame, body: Rect, applied: &Applied, palette: &Palette) {
+    let error = palette.style(tokens::ERROR);
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let max = body.width.saturating_sub(4) as usize;
+    let word = |word: &str, style: Style| Span::styled(format!("{word:<8}"), style);
+    let under = |text: &str, style: Style| {
+        Line::from(vec![
+            Span::raw(" ".repeat(8)),
+            Span::styled(truncate(text, max.saturating_sub(8)), style),
+        ])
+    };
+    let mut failures = Vec::new();
+    for failure in &applied.failures {
+        failures.push(Line::from(vec![
+            word("failed", error.patch(bold)),
+            Span::raw(truncate(&failure.path, max.saturating_sub(8))),
+        ]));
+        failures.push(under(&failure.cause, error));
+        if let Some(advice) = failure.advice {
+            failures.push(under(advice, palette.muted()));
+        }
+    }
+    let mut hooks = Vec::new();
+    for hook in &applied.hooks {
+        let state = if hook.succeeded {
+            word("ran", palette.style(tokens::NOTICE_SUCCESS))
+        } else {
+            word("failed", error.patch(bold))
+        };
+        hooks.push(Line::from(vec![
+            state,
+            Span::raw(truncate(&hook.command, max.saturating_sub(8))),
+        ]));
+        if !hook.succeeded {
+            for line in hook.stderr.lines() {
+                hooks.push(under(&format!("| {line}"), palette.muted()));
+            }
+        }
+    }
+    let count = |n: usize, noun: &str| format!("{n} {noun}{}", crate::plan::plural(n));
+    let sections = [
+        (
+            count(applied.failures.len(), "write"),
+            "failed".to_string(),
+            failures,
+        ),
+        (
+            count(applied.hooks.len(), "hook"),
+            format!("{} failed", applied.failed_hooks()),
+            hooks,
+        ),
+    ];
+    let mut top = body.y;
+    let bottom = body.y + body.height;
+    for (title, meta, lines) in sections {
+        if lines.is_empty() || top + 3 > bottom {
+            continue;
+        }
+        let height = (lines.len() as u16 + 2).min(bottom - top);
+        let area = Rect {
+            y: top,
+            height,
+            ..body
+        };
+        let block = panel(title.clone(), Focus::Held, palette);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        draw_title_meta(frame, area, &title, &meta, palette.muted());
+        let shown: Vec<Line> = lines.into_iter().take(inner.height as usize).collect();
+        frame.render_widget(Paragraph::new(shown), inner);
+        top += height;
+    }
+}
+
 /// Every key the view answers, then what its marks mean.
 fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
     let key = |keys: &'static str, does: &'static str| {
@@ -1566,6 +1647,43 @@ mod tests {
         assert!(text.contains("push      2 files to the mirror"), "{text}");
         assert!(text.contains("nothing is written until y"), "{text}");
         assert!(lines[19].contains("any other key"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn an_apply_that_failed_lists_every_failed_write_and_hook_until_a_key() {
+        use crate::cockpit::app::Failure;
+        use crate::hook::Outcome;
+        let (_world, mut app) = pending_push();
+        app.mode = Mode::Done(Applied {
+            asked: 3,
+            written: 2,
+            failures: vec![Failure {
+                path: "~/.config/tmux/tmux.conf".into(),
+                cause: "Permission denied: tmux.conf".into(),
+                advice: Some("Try: chmod +w <path> or check file permissions"),
+            }],
+            hooks: vec![
+                Outcome {
+                    command: "luac -p init.lua".into(),
+                    succeeded: false,
+                    stderr: "unexpected symbol near '='".into(),
+                },
+                Outcome {
+                    command: "chmod +x tm".into(),
+                    succeeded: true,
+                    stderr: String::new(),
+                },
+            ],
+        });
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        let text = lines.join("\n");
+        assert!(text.contains("1 write · failed"), "{text}");
+        assert!(text.contains("failed  ~/.config/tmux/tmux.conf"), "{text}");
+        assert!(text.contains("Try: chmod +w"), "{text}");
+        assert!(text.contains("2 hooks · 1 failed"), "{text}");
+        assert!(text.contains("| unexpected symbol near '='"), "{text}");
+        assert!(text.contains("ran     chmod +x tm"), "{text}");
+        assert!(lines[19].contains("back to the list"), "{}", lines[19]);
     }
 
     #[test]

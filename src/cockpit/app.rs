@@ -54,6 +54,61 @@ pub enum Mode {
         /// Rows chosen that lean neither way, by lean, which the apply leaves alone.
         left: Vec<(Lean, usize)>,
     },
+    /// An apply that did not go cleanly, held until a key is pressed.
+    Done(Applied),
+}
+
+/// What an apply left for the person to read: each write and each hook that
+/// failed, and the hooks that ran beside them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Applied {
+    pub asked: usize,
+    pub written: usize,
+    pub failures: Vec<Failure>,
+    pub hooks: Vec<crate::hook::Outcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub path: String,
+    pub cause: String,
+    pub advice: Option<&'static str>,
+}
+
+impl Applied {
+    pub fn failed_hooks(&self) -> usize {
+        self.hooks.iter().filter(|hook| !hook.succeeded).count()
+    }
+
+    pub fn clean(&self) -> bool {
+        self.failures.is_empty() && self.failed_hooks() == 0
+    }
+
+    /// One sentence: how much of what was asked got written, and what failed.
+    pub fn sentence(&self) -> String {
+        let plural = crate::plan::plural;
+        let mut said = format!(
+            "wrote {} of {} file{}",
+            self.written,
+            self.asked,
+            plural(self.asked)
+        );
+        let mut failed = Vec::new();
+        if !self.failures.is_empty() {
+            failed.push(format!("{} failed", self.failures.len()));
+        }
+        if self.failed_hooks() > 0 {
+            failed.push(format!(
+                "{} hook{} failed",
+                self.failed_hooks(),
+                plural(self.failed_hooks())
+            ));
+        }
+        if !failed.is_empty() {
+            said.push_str(&format!(" — {}", failed.join(" · ")));
+        }
+        said
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -566,7 +621,7 @@ impl App {
             self.move_cursor(0);
             return None;
         }
-        if self.mode == Mode::Keys {
+        if matches!(self.mode, Mode::Keys | Mode::Done(_)) {
             self.mode = Mode::List;
             return None;
         }
@@ -690,6 +745,7 @@ impl App {
         match (&self.mode, self.current()) {
             (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
             (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
+            (Mode::Done(_), _) => vec![Hint::fixed("esc", "back")],
             (Mode::Describe { .. }, _) => vec![
                 Hint::fixed("j/k", "scroll"),
                 Hint::fixed("esc", "back"),
@@ -779,9 +835,15 @@ pub(crate) mod tests {
             fs::read_to_string(self.at(rel)).unwrap()
         }
         pub fn session(&self, command: &str) -> Session {
+            self.configured(command, "")
+        }
+        /// A session over the one mapping, with `rest` added to its table.
+        pub fn configured(&self, command: &str, rest: &str) -> Session {
             self.write(
                 "dotsync.toml",
-                "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n",
+                &format!(
+                    "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n{rest}"
+                ),
             );
             let env = Env::fixed([
                 ("HOME", self.at("home")),

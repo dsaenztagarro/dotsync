@@ -274,7 +274,7 @@ dotsync  ›  status                                   1 push · 2 pull · 1 con
 
 **The detail panel** follows the cursor: the row's path, its kind or the way it leans and what that means, the mapping it belongs to and, for a file, the unified diff of what would change. Both panels are as tall as their rows. It sits beside the list on a wide terminal and below it on a tall one; `d` closes it and opens it again, and `enter` gives it the whole screen, scrollable.
 
-**Applying.** Tick rows with `space`, then `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row. A confirmation states how many files go each way and how many are left alone, and only `y` proceeds; any other key cancels. A pull backs up each file it overwrites first, and a mapping's hooks run for the files of it that changed.
+**Applying.** Tick rows with `space`, then `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row. A confirmation states how many files go each way and how many are left alone, and only `y` proceeds; any other key cancels. A pull backs up each file it overwrites first, and a mapping's hooks run for the files of it that changed. When a write or a hook fails, the screen holds every failure with its cause, and what a failed hook printed, until a key is pressed.
 
 - In **Changes**, `r` sends a row *against* the run's direction: on a push it keeps the mirror's version of a file instead.
 - In **Drift**, `a` sends each row the way it leans and leaves a `conflict` or `differs` row alone; `p` and `l` send the row as a push or a pull, whichever way it leans.

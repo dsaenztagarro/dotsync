@@ -11,7 +11,7 @@ use crate::error::{ConfigError, Result};
 use crate::paths;
 use crate::ui::Palette;
 
-use super::app::{App, Effect};
+use super::app::{App, Applied, Effect, Failure, Mode};
 use super::{Request, Session, view};
 
 /// Shows the cockpit until the person quits, and returns the one line that
@@ -76,37 +76,34 @@ fn event_loop(terminal: &mut DefaultTerminal, session: &Session, app: &mut App) 
 }
 
 fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
-    let mut written = 0;
+    let env = session.config.env();
+    let mut applied = Applied::default();
     let mut by_direction = Vec::new();
-    let mut broke: Option<String> = None;
     for request in requests {
         let report = session.apply(&app.snapshot, request);
         let mut line = report.summary(request.direction);
         if let Some(backup) = &report.backup {
-            line.push_str(&format!(
-                ", backup {}",
-                paths::tilde(backup, session.config.env())
-            ));
+            line.push_str(&format!(", backup {}", paths::tilde(backup, env)));
         }
         app.applied.push(line);
+        applied.asked += request.rows.len();
         if report.changed() > 0 {
-            written += report.changed();
+            applied.written += report.changed();
             let verb = match request.direction {
                 crate::config::Direction::Push => "pushed",
                 crate::config::Direction::Pull => "pulled",
             };
             by_direction.push(format!("{} {verb}", report.changed()));
         }
-        if broke.is_none() {
-            if let Some((path, _)) = report.failures.first() {
-                broke = Some(format!(
-                    "couldn't write {}",
-                    paths::tilde(path, session.config.env())
-                ));
-            } else if let Some(hook) = report.hooks.iter().find(|hook| !hook.succeeded) {
-                broke = Some(format!("hook failed: {}", hook.command));
-            }
+        for (path, error) in &report.failures {
+            let (cause, advice) = error.report();
+            applied.failures.push(Failure {
+                path: paths::tilde(path, env),
+                cause,
+                advice,
+            });
         }
+        applied.hooks.extend(report.hooks);
     }
     match session.snapshot(false) {
         Ok(snapshot) => app.replace(snapshot),
@@ -116,19 +113,20 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
         .into_iter()
         .map(|(lean, count)| format!("{count} {}", lean.word()))
         .collect();
-    match broke {
-        Some(what) => app.notify(Level::Error, what),
-        None => {
-            let mut said = format!(
-                "{written} file{} written: {}",
-                crate::plan::plural(written),
-                by_direction.join(", ")
-            );
-            if !left.is_empty() {
-                said.push_str(&format!(" — {} left alone", left.join(", ")));
-            }
-            app.notify(Level::Success, said);
+    if applied.clean() {
+        let mut said = format!(
+            "{} file{} written: {}",
+            applied.written,
+            crate::plan::plural(applied.written),
+            by_direction.join(", ")
+        );
+        if !left.is_empty() {
+            said.push_str(&format!(" — {} left alone", left.join(", ")));
         }
+        app.notify(Level::Success, said);
+    } else {
+        app.notify(Level::Warning, applied.sentence());
+        app.mode = Mode::Done(applied);
     }
     Ok(())
 }
@@ -152,4 +150,48 @@ pub fn run_blocking(error: &ConfigError, palette: &Palette) -> std::io::Result<(
     })();
     ratatui::restore();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cockpit::app::tests::{World, press};
+
+    fn apply_everything(session: &Session, app: &mut App) {
+        press(app, "A");
+        let Some(Effect::Apply(requests)) = press(app, "y") else {
+            panic!("y did not apply");
+        };
+        apply(session, app, &requests).unwrap();
+    }
+
+    #[test]
+    fn a_clean_apply_returns_to_the_list_with_one_notice() {
+        let world = World::new();
+        world.write("local/zshrc", "x");
+        let (session, mut app) = world.app("push");
+        apply_everything(&session, &mut app);
+        assert_eq!(app.mode, Mode::List);
+        let said = &app.notification.as_ref().unwrap().text;
+        assert_eq!(said, "1 file written: 1 pushed");
+    }
+
+    #[test]
+    fn a_hook_that_fails_holds_the_screen_with_what_it_printed() {
+        let world = World::new();
+        world.write("local/zshrc", "x");
+        let session = world.configured(
+            "push",
+            "hooks = { post_push = \"echo broke >&2; exit 3\" }\n",
+        );
+        let mut app = App::new(session.snapshot(false).unwrap());
+        apply_everything(&session, &mut app);
+        let Mode::Done(applied) = &app.mode else {
+            panic!("the result is not held: {:?}", app.mode);
+        };
+        assert_eq!(applied.sentence(), "wrote 1 of 1 file — 1 hook failed");
+        assert!(applied.hooks[0].stderr.contains("broke"));
+        press(&mut app, "x");
+        assert_eq!(app.mode, Mode::List);
+    }
 }
