@@ -964,6 +964,27 @@ fn selected_name(app: &App) -> Option<String> {
     }
 }
 
+/// A line that does not fit `max` cells, ended on an ellipsis.
+fn cut(line: Line<'static>, max: usize) -> Line<'static> {
+    if line.width() <= max || max == 0 {
+        return line;
+    }
+    let mut room = max - 1;
+    let mut spans = Vec::new();
+    for span in line.spans {
+        if room == 0 {
+            break;
+        }
+        let kept: String = span.content.chars().take(room).collect();
+        room -= width(&kept).min(room);
+        spans.push(Span::styled(kept, span.style));
+    }
+    if let Some(last) = spans.last_mut() {
+        last.content = format!("{}…", last.content.trim_end()).into();
+    }
+    Line::from(spans)
+}
+
 /// A detail row broken at spaces to `max` cells, each further row under the
 /// value column.
 fn wrapped(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
@@ -1117,7 +1138,14 @@ fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<
                     palette,
                 ));
             }
-            return lines;
+            return if full {
+                lines
+            } else {
+                lines
+                    .into_iter()
+                    .flat_map(|line| wrapped(line, max))
+                    .collect()
+            };
         }
         Selected::Change(row) => {
             let kind = row.change.kind;
@@ -1494,13 +1522,18 @@ fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
         ]);
     }
     let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
-    let area = overlay(body, (widest + 4).max(64), lines.len() as u16 + 2);
+    let room = body.width.saturating_sub(2).min(76);
+    let area = overlay(body, (widest + 4).max(64).min(room), lines.len() as u16 + 2);
     let block = panel("keys", Focus::Held, palette);
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     draw_title_meta(frame, area, "keys", "? closes", palette.muted());
-    let shown: Vec<Line> = lines.into_iter().take(inner.height as usize).collect();
+    let shown: Vec<Line> = lines
+        .into_iter()
+        .take(inner.height as usize)
+        .map(|line| cut(line, inner.width as usize))
+        .collect();
     frame.render_widget(Paragraph::new(shown), inner);
 }
 
@@ -1681,6 +1714,19 @@ mod tests {
         let narrow = draw(&mut app, &Palette::plain(), 70, 30);
         assert!(!narrow[1].contains("detail"), "{}", narrow[1]);
         assert!(narrow.iter().any(|line| line.starts_with("┌ detail")));
+    }
+
+    #[test]
+    fn a_key_list_line_that_does_not_fit_ends_on_an_ellipsis_inside_the_body() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "?");
+        let lines = draw(&mut app, &Palette::plain(), 40, 30);
+        let cut = lines
+            .iter()
+            .find(|line| line.contains("apply ticked rows"))
+            .expect("the apply key is listed");
+        assert!(cut.contains("or…"), "{cut}");
+        assert!(lines.iter().any(|line| line.starts_with("│┏ keys")));
     }
 
     #[test]
