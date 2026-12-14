@@ -169,10 +169,14 @@ pub fn mirror_repos(config: &Config, fetch: bool) -> Vec<RepoStatus> {
 pub fn repo_caveats(repos: &[RepoStatus]) -> Vec<String> {
     let mut caveats = Vec::new();
     for repo in repos {
-        let name = paths::base_name(&repo.root);
+        let name = if repos.len() == 1 {
+            "the mirror".to_string()
+        } else {
+            paths::base_name(&repo.root).to_string()
+        };
         if repo.behind > 0 {
             caveats.push(format!(
-                "{name} is {} commit{} behind {}: git pull there before a dotsync pull",
+                "{name} is {} commit{} behind {} — pull the repository first",
                 repo.behind,
                 crate::plan::plural(repo.behind),
                 repo.upstream.as_deref().unwrap_or("its upstream"),
@@ -180,13 +184,13 @@ pub fn repo_caveats(repos: &[RepoStatus]) -> Vec<String> {
         }
         if repo.dirty > 0 {
             caveats.push(format!(
-                "{name} has {} uncommitted file{}: commit and push them so other machines get them",
+                "{name} holds {} uncommitted file{}",
                 repo.dirty,
                 crate::plan::plural(repo.dirty),
             ));
         } else if repo.ahead > 0 {
             caveats.push(format!(
-                "{name} is {} commit{} ahead of {}: git push there so other machines get them",
+                "{name} is {} commit{} ahead of {} — push the repository to share it",
                 repo.ahead,
                 crate::plan::plural(repo.ahead),
                 repo.upstream.as_deref().unwrap_or("its upstream"),
@@ -512,8 +516,8 @@ mod tests {
         assert_eq!(
             found.repo_caveats(),
             [
-                "dotfiles is 3 commits behind origin/main: git pull there before a dotsync pull",
-                "dotfiles has 2 uncommitted files: commit and push them so other machines get them",
+                "the mirror is 3 commits behind origin/main — pull the repository first",
+                "the mirror holds 2 uncommitted files",
             ]
         );
     }

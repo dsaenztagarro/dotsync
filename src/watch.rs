@@ -30,6 +30,123 @@ struct Target {
     only_name: Option<String>,
 }
 
+/// One thing the watch saw or did, which each face says in its own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Happened {
+    /// A file copied to the mirror, both sides as the configuration writes them.
+    Copied {
+        src: String,
+        dest: String,
+    },
+    CopyFailed {
+        src: String,
+        cause: String,
+    },
+    /// A watched file deleted on the machine; the mirror's copy is kept.
+    Removed {
+        path: String,
+        display: String,
+    },
+    WatchError {
+        cause: String,
+    },
+}
+
+/// The watchers of every valid mapping, and what they report.
+pub struct Listening {
+    _watcher: notify::RecommendedWatcher,
+    events: mpsc::Receiver<notify::Result<notify::Event>>,
+    targets: Vec<Target>,
+    state: SyncState,
+    /// What went wrong while the watchers were set up.
+    pub refused: Vec<Happened>,
+}
+
+impl Listening {
+    pub fn start(config: &Config) -> Result<Listening> {
+        let (sender, events) = mpsc::channel();
+        let mut watcher = notify::recommended_watcher(sender)
+            .map_err(|error| Error::Message(format!("Watch error: {error}")))?;
+        let mut targets = Vec::new();
+        let mut refused = Vec::new();
+        for mapping in config.mappings().into_iter().filter(Mapping::valid) {
+            let src = mapping.src().to_string();
+            let (base, only_name, mode) = if is_dir(&src) {
+                (src, None, RecursiveMode::Recursive)
+            } else {
+                (
+                    paths::dir_name(&src),
+                    Some(paths::base_name(&src)),
+                    RecursiveMode::NonRecursive,
+                )
+            };
+            if let Err(error) = watcher.watch(Path::new(&base), mode) {
+                refused.push(Happened::WatchError {
+                    cause: error.to_string(),
+                });
+            }
+            targets.push(Target {
+                mapping,
+                base,
+                only_name,
+            });
+        }
+        Ok(Listening {
+            _watcher: watcher,
+            events,
+            targets,
+            state: SyncState::load(&config.state_path()),
+            refused,
+        })
+    }
+
+    /// Waits up to `patience` for the next report and reacts to it. `None`
+    /// means the watchers are gone.
+    pub fn next(&mut self, patience: Duration) -> Option<Vec<Happened>> {
+        match self.events.recv_timeout(patience) {
+            Ok(Ok(event)) => {
+                let mut happened = Vec::new();
+                for path in &event.paths {
+                    let path = path.to_string_lossy();
+                    match event.kind {
+                        EventKind::Remove(_) => happened.extend(removed(&self.targets, &path)),
+                        EventKind::Create(_)
+                        | EventKind::Modify(ModifyKind::Data(_))
+                        | EventKind::Modify(ModifyKind::Any)
+                        | EventKind::Modify(ModifyKind::Name(_)) => {
+                            happened.extend(changed(&self.targets, &path, &mut self.state));
+                        }
+                        _ => {}
+                    }
+                }
+                Some(happened)
+            }
+            Ok(Err(error)) => Some(vec![Happened::WatchError {
+                cause: error.to_string(),
+            }]),
+            Err(mpsc::RecvTimeoutError::Timeout) => Some(Vec::new()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
+    }
+}
+
+/// The plain stream's line for one report.
+fn say(log: &mut Logger, happened: &Happened) {
+    match happened {
+        Happened::Copied { src, dest } => log.info(
+            &format!(
+                "Copied file: {} → {}",
+                paths::colorize_env_vars(src),
+                paths::colorize_env_vars(dest)
+            ),
+            "",
+        ),
+        Happened::CopyFailed { cause, .. } => log.error(&format!("Copy failed: {cause}")),
+        Happened::Removed { path, .. } => log.info(&format!("File removed: {path}"), ""),
+        Happened::WatchError { cause } => log.error(&format!("Watch error: {cause}")),
+    }
+}
+
 pub fn watch(
     config: &Config,
     log: &mut Logger,
@@ -54,29 +171,9 @@ pub fn watch(
     }
     run::show_invalid_paths(log, &mappings);
 
-    let (sender, events) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(sender)
-        .map_err(|error| Error::Message(format!("Watch error: {error}")))?;
-    let mut targets = Vec::new();
-    for mapping in mappings.into_iter().filter(Mapping::valid) {
-        let src = mapping.src().to_string();
-        let (base, only_name, mode) = if is_dir(&src) {
-            (src, None, RecursiveMode::Recursive)
-        } else {
-            (
-                paths::dir_name(&src),
-                Some(paths::base_name(&src)),
-                RecursiveMode::NonRecursive,
-            )
-        };
-        if let Err(error) = watcher.watch(Path::new(&base), mode) {
-            log.error(&format!("Watch error: {error}"));
-        }
-        targets.push(Target {
-            mapping,
-            base,
-            only_name,
-        });
+    let mut listening = Listening::start(config)?;
+    for refusal in std::mem::take(&mut listening.refused) {
+        say(log, &refusal);
     }
 
     if !options.quiet {
@@ -87,28 +184,13 @@ pub fn watch(
     let interrupted = Arc::new(AtomicBool::new(false));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted));
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&interrupted));
-    let mut state = SyncState::load(&config.state_path());
 
     while !interrupted.load(Ordering::Relaxed) {
-        match events.recv_timeout(Duration::from_millis(200)) {
-            Ok(Ok(event)) => {
-                for path in &event.paths {
-                    let path = path.to_string_lossy();
-                    match event.kind {
-                        EventKind::Remove(_) => removed(log, &targets, &path),
-                        EventKind::Create(_)
-                        | EventKind::Modify(ModifyKind::Data(_))
-                        | EventKind::Modify(ModifyKind::Any)
-                        | EventKind::Modify(ModifyKind::Name(_)) => {
-                            changed(log, &targets, &path, &mut state);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Ok(Err(error)) => log.error(&format!("Watch error: {error}")),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        let Some(happened) = listening.next(Duration::from_millis(200)) else {
+            break;
+        };
+        for one in &happened {
+            say(log, one);
         }
     }
     log.plain("");
@@ -120,9 +202,10 @@ fn under(path: &str, base: &str) -> bool {
     path.starts_with(&format!("{base}/"))
 }
 
-fn changed(log: &mut Logger, targets: &[Target], path: &str, state: &mut SyncState) {
+fn changed(targets: &[Target], path: &str, state: &mut SyncState) -> Vec<Happened> {
+    let mut happened = Vec::new();
     if !is_file(path) {
-        return;
+        return happened;
     }
     for target in targets.iter().filter(|target| under(path, &target.base)) {
         let one = match &target.only_name {
@@ -138,34 +221,39 @@ fn changed(log: &mut Logger, targets: &[Target], path: &str, state: &mut SyncSta
         }
         match transfer::run(&one, None) {
             Ok(()) => {
-                log.info(
-                    &format!(
-                        "Copied file: {} → {}",
-                        paths::colorize_env_vars(one.original_src()),
-                        paths::colorize_env_vars(one.original_dest())
-                    ),
-                    "",
-                );
+                happened.push(Happened::Copied {
+                    src: one.original_src().to_string(),
+                    dest: one.original_dest().to_string(),
+                });
                 plan::observe_synced(state, Direction::Push, &one);
                 let _ = state.save();
             }
             Err(error) => {
                 let (headline, _) = error.report();
-                log.error(&format!("Copy failed: {headline}"));
+                happened.push(Happened::CopyFailed {
+                    src: one.original_src().to_string(),
+                    cause: headline,
+                });
             }
         }
     }
+    happened
 }
 
-fn removed(log: &mut Logger, targets: &[Target], path: &str) {
-    let watched = targets.iter().any(|target| {
+fn removed(targets: &[Target], path: &str) -> Option<Happened> {
+    let target = targets.iter().find(|target| {
         under(path, &target.base)
             && target
                 .only_name
                 .as_ref()
                 .is_none_or(|name| paths::base_name(path) == *name)
-    });
-    if watched {
-        log.info(&format!("File removed: {path}"), "");
-    }
+    })?;
+    let display = match &target.only_name {
+        Some(_) => target.mapping.original_src().to_string(),
+        None => target.mapping.apply_to(path).original_src().to_string(),
+    };
+    Some(Happened::Removed {
+        path: path.to_string(),
+        display,
+    })
 }

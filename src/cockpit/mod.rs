@@ -7,6 +7,7 @@
 pub mod app;
 pub mod term;
 pub mod view;
+pub mod watch;
 
 use crate::config::{Config, Direction, self_references};
 use crate::drift::{self, Drift, DriftRow};
@@ -40,7 +41,7 @@ pub struct MappingView {
 }
 
 impl MappingView {
-    fn of(mapping: &Mapping) -> MappingView {
+    pub fn of(mapping: &Mapping) -> MappingView {
         MappingView {
             src: mapping.original_src().to_string(),
             dest: mapping.original_dest().to_string(),

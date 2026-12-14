@@ -246,3 +246,53 @@ fn palette_prints_every_decision_and_no_colour_into_a_pipe() {
     assert!(out.contains("accent plain -\n"), "{out}");
     assert!(!out.contains('\x1b'), "{out}");
 }
+
+#[test]
+fn a_pipe_gets_the_plain_lines_for_a_missing_configuration_and_for_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dotsync"))
+            .args(args)
+            .env_clear()
+            .env("HOME", home)
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap()
+    };
+    let missing = run(&["status"]);
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).starts_with("Config file not found: "),
+        "{missing:?}"
+    );
+    let written = run(&["setup"]);
+    assert!(
+        String::from_utf8_lossy(&written.stdout).starts_with("Wrote starter dotsync config to "),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn mappings_prints_one_line_a_mapping_with_its_flags_scope_path_and_destination() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"cache\"]\n\n[[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$ROOT/mirror/home\"\n",
+    );
+    world.write("mirror/home/kept", "");
+    let output = world.run(&["mappings"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<Vec<&str>> = text
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(rows.len(), 2, "{text}");
+    assert_eq!(rows[0][0], "!x", "{text}");
+    assert_eq!(rows[1][0], "-", "{text}");
+    assert!(rows.iter().all(|row| row.len() == 4), "{text}");
+    assert!(!text.contains('\u{1b}'), "a pipe gets no escape");
+
+    let json = world.run(&["mappings", "--json"]);
+    let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(parsed["mappings"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed["mappings"][0]["flags"], "!x");
+}
