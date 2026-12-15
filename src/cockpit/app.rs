@@ -162,7 +162,36 @@ pub struct App {
     pub applied: Vec<String>,
     /// Rows the confirmed apply leaves alone, by lean, for its notice.
     pub left_alone: Vec<(Lean, usize)>,
+    /// Whether any read has landed; before the first one there is nothing to
+    /// summarise on exit.
+    pub landed: bool,
+    /// Bumped by each snapshot, so a content difference read for an earlier
+    /// one is never shown against this one.
+    generation: u64,
     diffs: HashMap<(String, String), FileDiff>,
+    /// The content difference asked for and not yet back.
+    asked: Option<(String, String)>,
+}
+
+/// A content difference the cursor wants, to be read away from the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffAsk {
+    pub old: Option<String>,
+    pub new: Option<String>,
+    generation: u64,
+}
+
+impl DiffAsk {
+    fn key(&self) -> (String, String) {
+        (
+            self.old.clone().unwrap_or_default(),
+            self.new.clone().unwrap_or_default(),
+        )
+    }
+
+    pub fn read(&self) -> FileDiff {
+        textdiff::file_diff(self.old.as_deref(), self.new.as_deref(), 3)
+    }
 }
 
 impl App {
@@ -190,8 +219,20 @@ impl App {
             notified: 0,
             applied: Vec::new(),
             left_alone: Vec::new(),
+            landed: true,
+            generation: 0,
             diffs: HashMap::new(),
+            asked: None,
         }
+    }
+
+    /// The app before its first read lands: the views say loading, and
+    /// `pending` carries only what the configuration says without reading.
+    pub fn waiting(pending: Snapshot) -> App {
+        let mut app = App::new(pending);
+        app.loading = true;
+        app.landed = false;
+        app
     }
 
     pub fn current(&self) -> Tab {
@@ -220,8 +261,11 @@ impl App {
     pub fn replace(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
         self.loading = false;
+        self.landed = true;
         self.failure = None;
+        self.generation += 1;
         self.diffs.clear();
+        self.asked = None;
         let alive: BTreeSet<String> = self
             .snapshot
             .changes
@@ -438,19 +482,53 @@ impl App {
         }
     }
 
-    /// The content difference of the selected row, read once and kept until
-    /// the next snapshot.
-    pub fn diff(&mut self) -> Option<(&FileDiff, String)> {
+    /// The content difference of the selected row, `None` inside while it
+    /// has not been read. Drawing never reads it: the loop asks for it
+    /// through [`App::wanted_diff`].
+    pub fn diff(&self) -> Option<(Option<&FileDiff>, String)> {
         let (old, new, title) = self.diff_sides()?;
-        let key = (
-            old.clone().unwrap_or_default(),
-            new.clone().unwrap_or_default(),
-        );
-        let diff = self
-            .diffs
-            .entry(key)
-            .or_insert_with(|| textdiff::file_diff(old.as_deref(), new.as_deref(), 3));
-        Some((diff, title))
+        let key = (old.unwrap_or_default(), new.unwrap_or_default());
+        Some((self.diffs.get(&key), title))
+    }
+
+    /// The content difference the cursor shows and nobody has read yet,
+    /// marked as asked for. A difference is read once and kept until the
+    /// next snapshot.
+    pub fn wanted_diff(&mut self) -> Option<DiffAsk> {
+        let shown = self.preview || matches!(self.mode, Mode::Describe { .. });
+        if !shown || self.loading || self.failure.is_some() {
+            return None;
+        }
+        let (old, new, _) = self.diff_sides()?;
+        let ask = DiffAsk {
+            old,
+            new,
+            generation: self.generation,
+        };
+        let key = ask.key();
+        if self.diffs.contains_key(&key) || self.asked.as_ref() == Some(&key) {
+            return None;
+        }
+        self.asked = Some(key);
+        Some(ask)
+    }
+
+    /// A content difference has been read; one asked for against an earlier
+    /// snapshot is dropped.
+    pub fn diff_ready(&mut self, ask: &DiffAsk, diff: FileDiff) {
+        if ask.generation != self.generation {
+            return;
+        }
+        let key = ask.key();
+        if self.asked.as_ref() == Some(&key) {
+            self.asked = None;
+        }
+        self.diffs.insert(key, diff);
+    }
+
+    /// Whether a content difference is on its way.
+    pub fn diff_pending(&self) -> bool {
+        self.asked.is_some()
     }
 
     fn tick_key(&self) -> Option<String> {
@@ -595,6 +673,17 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Effect> {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Effect::Quit);
+        }
+        // The rows on screen are the last read's, about to be replaced: no key
+        // may act on them.
+        if self.loading {
+            if key.code == KeyCode::Char('q') {
+                return Some(Effect::Quit);
+            }
+            if matches!(self.mode, Mode::Keys | Mode::Done(_)) {
+                self.mode = Mode::List;
+            }
+            return None;
         }
 
         if let Mode::Confirm { requests, left, .. } = &self.mode {
@@ -786,6 +875,9 @@ impl App {
 
     /// The line left in the scrollback when the cockpit closes.
     pub fn exit_line(&self) -> String {
+        if !self.landed {
+            return format!("{}: left before the read finished", self.snapshot.command);
+        }
         let mut line = self.snapshot.summary();
         for applied in &self.applied {
             line.push_str(&format!(" · {applied}"));
@@ -885,6 +977,15 @@ pub(crate) mod tests {
             last = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         last
+    }
+
+    /// Reads the content difference the cursor wants, as the terminal loop's
+    /// reader does, before a test looks at the screen.
+    pub(crate) fn settle(app: &mut App) {
+        if let Some(ask) = app.wanted_diff() {
+            let diff = ask.read();
+            app.diff_ready(&ask, diff);
+        }
     }
 
     /// Carries out an effect the way the terminal loop does.
@@ -1102,12 +1203,75 @@ pub(crate) mod tests {
 
         press(&mut app, "\n");
         assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        settle(&mut app);
         let (diff, title) = app.diff().unwrap();
+        let diff = diff.unwrap();
         assert_eq!((diff.added, diff.removed), (1, 1));
         assert_eq!(title, "push would change");
 
         press(&mut app, "\x1b");
         assert_eq!(app.mode, Mode::List);
+    }
+
+    #[test]
+    fn a_content_difference_is_asked_for_once_and_kept_until_the_next_snapshot() {
+        let world = World::new();
+        world.write("local/f", "one\n");
+        world.write("mirror/f", "two\n");
+        let (session, mut app) = world.app("push");
+
+        let ask = app
+            .wanted_diff()
+            .expect("the cursor's row wants its difference");
+        assert_eq!(app.wanted_diff(), None, "asked once while it is on its way");
+        assert!(app.diff().unwrap().0.is_none());
+
+        app.diff_ready(&ask, ask.read());
+        assert_eq!(app.diff().unwrap().0.unwrap().added, 1);
+        assert_eq!(app.wanted_diff(), None, "kept, never read again");
+
+        app.replace(session.snapshot(false).unwrap());
+        assert!(app.wanted_diff().is_some(), "a new snapshot reads it again");
+    }
+
+    #[test]
+    fn a_content_difference_that_arrives_for_a_replaced_snapshot_is_dropped() {
+        let world = World::new();
+        world.write("local/f", "one\n");
+        world.write("mirror/f", "two\n");
+        let (session, mut app) = world.app("push");
+        let stale = app.wanted_diff().unwrap();
+        let read_before = stale.read();
+
+        world.write("mirror/f", "one\nthree\n");
+        app.replace(session.snapshot(false).unwrap());
+        app.diff_ready(&stale, read_before);
+
+        assert!(app.diff().unwrap().0.is_none());
+        settle(&mut app);
+        assert_eq!(app.diff().unwrap().0.unwrap().removed, 1);
+    }
+
+    #[test]
+    fn no_key_acts_on_the_rows_of_a_read_about_to_be_replaced() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        app.loading = true;
+
+        assert_eq!(press(&mut app, "ay"), None);
+        assert_eq!(press(&mut app, " "), None);
+        assert!(app.ticked.is_empty());
+        assert_eq!(press(&mut app, "q"), Some(Effect::Quit));
+    }
+
+    #[test]
+    fn leaving_before_the_first_read_lands_says_so_and_claims_no_result() {
+        let world = World::new();
+        let session = world.session("status");
+        let app = App::waiting(session.pending());
+        assert!(app.loading);
+        assert_eq!(app.exit_line(), "status: left before the read finished");
     }
 
     #[test]

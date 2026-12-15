@@ -1,32 +1,154 @@
 //! The loop that owns the terminal: it draws the app, hands it keys, and
 //! carries out the effects it returns through the session.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cli_ui::Level;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
-use crate::error::{ConfigError, Result};
+use crate::error::{ConfigError, Error, Result};
 use crate::paths;
 use crate::ui::Palette;
 
 use super::app::{App, Applied, Effect, Failure, Mode};
+use super::reader::{Done, Job, Reader};
 use super::{Request, Session, view};
 
+/// How long the loop waits for a content difference it has just asked for
+/// before drawing, so a file of ordinary size never flashes a loading line.
+const SETTLE: Duration = Duration::from_millis(40);
+/// How often the loop looks for keys while nothing is on its way.
+const IDLE: Duration = Duration::from_millis(250);
+/// How often it looks while a read or a difference is on its way, which is
+/// how soon what arrives is drawn.
+const BUSY: Duration = Duration::from_millis(30);
+
 /// Shows the cockpit until the person quits, and returns the one line that
-/// stays in the scrollback.
-pub fn run(session: &Session, fetch: bool) -> Result<String> {
-    let mut app = App::new(session.snapshot(fetch)?);
+/// stays in the scrollback. The screen opens before anything is read.
+pub fn run(session: Session, fetch: bool) -> Result<String> {
+    let session = Arc::new(session);
+    let mut app = App::waiting(session.pending());
+    let reader = Reader::start(Arc::clone(&session));
+    let mut reads = Reads::default();
+    reads.ask(&reader, &mut app, fetch, Purpose::First);
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, session, &mut app);
+    let result = event_loop(&mut terminal, &session, &reader, &mut reads, &mut app);
     ratatui::restore();
-    result.map(|()| app.exit_line())
+    result?;
+    match reads.first_error.take() {
+        Some(error) if !app.landed => Err(error),
+        _ => Ok(app.exit_line()),
+    }
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, session: &Session, app: &mut App) -> Result<()> {
+/// Why a read was asked for, which decides what its arrival says.
+#[derive(Clone, Copy, Default)]
+enum Purpose {
+    #[default]
+    First,
+    Refresh {
+        fetch: bool,
+    },
+    AfterApply,
+}
+
+/// The reads asked of the reader; only the newest one's answer is used.
+#[derive(Default)]
+struct Reads {
+    asked: u64,
+    purpose: Purpose,
+    /// Why the first read failed, reported on exit if no read ever landed.
+    first_error: Option<Error>,
+    reader_stopped: bool,
+}
+
+impl Reads {
+    fn ask(&mut self, reader: &Reader, app: &mut App, fetch: bool, purpose: Purpose) {
+        self.asked += 1;
+        self.purpose = purpose;
+        app.loading = true;
+        if !reader.ask(Job::Read {
+            generation: self.asked,
+            fetch,
+        }) {
+            self.stopped(app);
+        }
+    }
+
+    fn stopped(&mut self, app: &mut App) {
+        self.reader_stopped = true;
+        app.fail("the reader stopped before it answered");
+    }
+
+    fn land(&mut self, app: &mut App, done: Done) {
+        match done {
+            Done::Read { generation, .. } if generation != self.asked => {}
+            Done::Read {
+                result: Ok(snapshot),
+                ..
+            } => {
+                app.replace(*snapshot);
+                if let Purpose::Refresh { fetch } = self.purpose {
+                    app.notify(
+                        Level::Info,
+                        if fetch {
+                            "fetched and read again"
+                        } else {
+                            "read again"
+                        },
+                    );
+                }
+            }
+            Done::Read {
+                result: Err(error), ..
+            } => {
+                app.fail(error.to_string());
+                if !app.landed {
+                    self.first_error = Some(error);
+                }
+            }
+            Done::Diff { ask, diff } => app.diff_ready(&ask, diff),
+        }
+    }
+
+    /// Hands the app everything that has come back, after asking for the
+    /// content difference the cursor wants.
+    fn pump(&mut self, reader: &Reader, app: &mut App) {
+        if self.reader_stopped {
+            return;
+        }
+        let patience = match app.wanted_diff() {
+            Some(ask) => {
+                if !reader.ask(Job::Diff(ask)) {
+                    return self.stopped(app);
+                }
+                SETTLE
+            }
+            None => Duration::ZERO,
+        };
+        match reader.take(patience) {
+            Some(done) => {
+                for done in done {
+                    self.land(app, done);
+                }
+            }
+            None => self.stopped(app),
+        }
+    }
+}
+
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    session: &Session,
+    reader: &Reader,
+    reads: &mut Reads,
+    app: &mut App,
+) -> Result<()> {
     let mut shown: Option<(u64, Instant)> = None;
     loop {
+        reads.pump(reader, app);
         match (&app.notification, shown) {
             (None, _) => shown = None,
             (Some(_), Some((seq, _))) if seq != app.notified => {
@@ -40,7 +162,12 @@ fn event_loop(terminal: &mut DefaultTerminal, session: &Session, app: &mut App) 
             }
         }
         terminal.draw(|frame| view::render(frame, app, &session.palette))?;
-        if !event::poll(Duration::from_millis(250))? {
+        let busy = app.loading || app.diff_pending();
+        if !event::poll(if busy && !reads.reader_stopped {
+            BUSY
+        } else {
+            IDLE
+        })? {
             continue;
         }
         let Event::Key(key) = event::read()? else {
@@ -51,31 +178,21 @@ fn event_loop(terminal: &mut DefaultTerminal, session: &Session, app: &mut App) 
         }
         match app.on_key(key) {
             Some(Effect::Quit) => return Ok(()),
-            Some(Effect::Apply(requests)) => apply(session, app, &requests)?,
+            Some(Effect::Apply(requests)) => {
+                apply(session, app, &requests);
+                reads.ask(reader, app, false, Purpose::AfterApply);
+            }
             Some(Effect::Refresh { fetch }) => {
-                app.loading = true;
-                terminal.draw(|frame| view::render(frame, app, &session.palette))?;
-                match session.snapshot(fetch) {
-                    Ok(snapshot) => {
-                        app.replace(snapshot);
-                        app.notify(
-                            Level::Info,
-                            if fetch {
-                                "fetched and read again"
-                            } else {
-                                "read again"
-                            },
-                        );
-                    }
-                    Err(error) => app.fail(error.to_string()),
-                }
+                reads.ask(reader, app, fetch, Purpose::Refresh { fetch });
             }
             None => {}
         }
     }
 }
 
-fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
+/// Writes what was confirmed and says what happened; the read that shows the
+/// result is the caller's to ask for.
+fn apply(session: &Session, app: &mut App, requests: &[Request]) {
     let env = session.config.env();
     let mut applied = Applied::default();
     let mut by_direction = Vec::new();
@@ -105,10 +222,6 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
         }
         applied.hooks.extend(report.hooks);
     }
-    match session.snapshot(false) {
-        Ok(snapshot) => app.replace(snapshot),
-        Err(error) => app.fail(error.to_string()),
-    }
     let left: Vec<String> = std::mem::take(&mut app.left_alone)
         .into_iter()
         .map(|(lean, count)| format!("{count} {}", lean.word()))
@@ -128,7 +241,6 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) -> Result<()> {
         app.notify(Level::Warning, applied.sentence());
         app.mode = Mode::Done(applied);
     }
-    Ok(())
 }
 
 /// A configuration that cannot be used takes the whole screen until the
@@ -162,7 +274,107 @@ mod tests {
         let Some(Effect::Apply(requests)) = press(app, "y") else {
             panic!("y did not apply");
         };
-        apply(session, app, &requests).unwrap();
+        apply(session, app, &requests);
+    }
+
+    /// Pumps the reader as the loop does until no read is in flight.
+    fn until_landed(reads: &mut Reads, reader: &Reader, app: &mut App) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.loading {
+            assert!(Instant::now() < deadline, "the read never landed");
+            reads.pump(reader, app);
+        }
+    }
+
+    #[test]
+    fn a_key_is_answered_while_a_read_is_in_flight_and_the_read_lands_after() {
+        let world = World::new();
+        world.write("local/zshrc", "x");
+        let session = Arc::new(world.session("status"));
+        let mut app = App::waiting(session.pending());
+        let reader = Reader::start(Arc::clone(&session));
+        let mut reads = Reads::default();
+        reads.ask(&reader, &mut app, false, Purpose::First);
+
+        assert_eq!(press(&mut app, "j"), None);
+        assert_eq!(press(&mut app, "q"), Some(Effect::Quit));
+        until_landed(&mut reads, &reader, &mut app);
+
+        assert!(app.landed);
+        assert_eq!(app.visible().len(), 1);
+        assert!(
+            app.notification.is_none(),
+            "the first read lands without a notice"
+        );
+    }
+
+    #[test]
+    fn only_the_newest_read_asked_for_lands() {
+        let world = World::new();
+        world.write("local/zshrc", "x");
+        let session = world.session("status");
+        let mut app = App::waiting(session.pending());
+        let reader = Reader::stopped();
+        let mut reads = Reads {
+            asked: 2,
+            ..Reads::default()
+        };
+
+        reads.land(
+            &mut app,
+            Done::Read {
+                generation: 1,
+                result: session.snapshot(false).map(Box::new),
+            },
+        );
+        assert!(app.loading, "an outdated read is dropped");
+        reads.land(
+            &mut app,
+            Done::Read {
+                generation: 2,
+                result: session.snapshot(false).map(Box::new),
+            },
+        );
+        assert!(app.landed);
+        drop(reader);
+    }
+
+    #[test]
+    fn a_reader_that_stopped_shows_its_cause_never_an_empty_list() {
+        let world = World::new();
+        let session = world.session("status");
+        let mut app = App::waiting(session.pending());
+        let mut reads = Reads::default();
+
+        reads.ask(&Reader::stopped(), &mut app, false, Purpose::First);
+
+        assert!(!app.loading);
+        let failure = app.failure.as_ref().expect("a failure, not an empty list");
+        assert_eq!(failure.reason, "the reader stopped before it answered");
+        assert_eq!(failure.retry_key, "R");
+    }
+
+    #[test]
+    fn a_first_read_that_fails_is_the_error_the_command_exits_with() {
+        let world = World::new();
+        let session = world.session("status");
+        let mut app = App::waiting(session.pending());
+        let mut reads = Reads {
+            asked: 1,
+            ..Reads::default()
+        };
+        reads.land(
+            &mut app,
+            Done::Read {
+                generation: 1,
+                result: Err(Error::Message("mirror: Permission denied".to_string())),
+            },
+        );
+        assert_eq!(
+            app.failure.as_ref().unwrap().reason,
+            "mirror: Permission denied"
+        );
+        assert!(reads.first_error.is_some());
     }
 
     #[test]

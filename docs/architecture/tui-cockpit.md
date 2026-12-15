@@ -1,10 +1,10 @@
 # The TUI cockpit
 
-*How the interactive screen behind `dotsync status` and the preview commands actually works today.* Complementary to [ADR 0006](decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md), which records why it is drawn with the shared widgets and painted from generated tokens, [ADR 0007](decisions/0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md), which records why it applies and where it never opens, and [ADR 0004](decisions/0004-resolve-the-layout-per-frame-from-content-and-viewport.md), which records why the layout is resolved per frame; this records how it behaves, so the mental model can be rebuilt without reading all the code.
+*How the interactive screen behind `dotsync status` and the preview commands actually works today.* Complementary to [ADR 0006](decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md), which records why it is drawn with the shared widgets and painted from generated tokens, [ADR 0007](decisions/0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md), which records why it applies and where it never opens, [ADR 0011](decisions/0011-the-cockpit-reads-off-the-terminal-loop.md), which records why it reads off the terminal loop, and [ADR 0004](decisions/0004-resolve-the-layout-per-frame-from-content-and-viewport.md), which records why the layout is resolved per frame; this records how it behaves, so the mental model can be rebuilt without reading all the code.
 
 ## The mental model
 
-The cockpit is **a pure function of the latest snapshot**. The session computes a snapshot, the mappings and either the run's changes or the two-way drift, from the same values the plain renderer prints. The app holds that snapshot and its own presentation state. A key that would write returns an effect; the loop that owns the terminal carries it out through the session and hands the app a fresh snapshot. Nothing in the app or the views touches the filesystem except to read the two files of the diff the cursor is on.
+The cockpit is **a pure function of the latest snapshot**. The session computes a snapshot, the mappings and either the run's changes or the two-way drift, from the same values the plain renderer prints. The app holds that snapshot and its own presentation state. A key that would write returns an effect; the loop that owns the terminal carries it out through the session and asks for a fresh snapshot. Every read, a snapshot or the content difference of the row under the cursor, runs on a reader thread the loop owns and comes back as a value the loop hands to the app. Nothing in the app or the views touches the filesystem.
 
 The second idea: **the cockpit is one of two faces.** The plain line renderer and the cockpit read the same data, and exactly one runs per invocation, decided before any output. Every read the cockpit shows also exists as a verb.
 
@@ -18,19 +18,19 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
        yes                         no --> run::Run --> plain lines
         v
   Session { config, command, direction, palette }
-        |  snapshot()
-        v
-  Snapshot { mappings, changes | drift, caveats, sections }
-        |
+        |  pending(): the configuration's facts, nothing read
         v
   App (state)  <---- key ----  terminal loop  ---- draw ---->  view::render
-        |                           ^
-        |  Effect::Apply / Refresh  |  fresh Snapshot + a notification
-        +---------------------------+
+        |                        |      ^
+        |  Effect::Apply /       |      |  Done::Read (Snapshot) / Done::Diff
+        |  Refresh               v      |
+        +----------------->  reader thread: session.snapshot(), textdiff::file_diff
                  session.apply -> plan::apply_rows -> transfer, backup, hooks, sync state
 ```
 
 **The frame** is the design system's: one header row, a body of bordered panels, one footer row. The header names the command, the configuration file when it fits, and counts that stand on every view, each spelled with its word and separated by a middle dot: the changes by kind, or how many rows lean each way, and the invalid mappings. A header row too short to spell them shows the same counts as marks. A notification replaces the footer's hints while it lives.
+
+**The reads.** The screen opens on a list that says *loading*, before the first snapshot exists. The loop asks the reader for a snapshot and keeps answering keys; while one is in flight only `q` and the keys that close an overlay act, so nothing is applied against rows about to be replaced. The loop numbers its reads and lands only the newest. When the cursor rests on a file, the loop asks for its content difference and waits up to 40 ms before drawing; a difference that takes longer shows its `diff` label with the word *loading* until it arrives. A difference is read once per snapshot, and one read against an earlier snapshot is dropped.
 
 **The views** are named after the main panel's title, as its meta, the one shown in capitals. `status` has Drift, Mappings and Config; `diff`, `push` and `pull` have Changes, Mappings and Config. The panel's title is the count of its rows and what they are, and a kept filter rides in it with matched against total.
 
@@ -53,11 +53,12 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
 - **A row fails to apply** → the others still apply; the tile names the file and the cause, in the failed-read colour, and the next snapshot still lists the row.
 - **A hook fails** → the files were written; the tile says which hook and its error output.
 - **The terminal is narrower than the floor or a few rows tall** → nothing reflows further and the frame is clipped; no size panics.
-- **A read fails after the cockpit is open** (a folder that became unreadable, say) → the panel says so with the cause and `R retry`, its title's count slot reading *count unknown*; it is never drawn as an empty list. While a read is in flight the slot reads *loading*.
+- **A read fails** (a folder that became unreadable, say) → the panel says so with the cause and `R retry`, its title's count slot reading *count unknown*; it is never drawn as an empty list. While a read is in flight the slot reads *loading*. When the first read fails and the person leaves before any read lands, its cause goes to standard error and the exit is 1, as before the screen opened.
+- **The reader thread stops** → the panel fails with that cause; it never shows the last rows as current.
 - **A file changes while the cockpit is open** → the snapshot is as of the last read; `R` reads again, and every apply ends in a fresh read.
 
 ## See also
 
-- [ADR 0006](decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md), [ADR 0007](decisions/0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md), [ADR 0004](decisions/0004-resolve-the-layout-per-frame-from-content-and-viewport.md) and [ADR 0005](decisions/0005-show-mappings-by-scope-not-by-repeated-root.md), the decisions behind this mechanism
+- [ADR 0006](decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md), [ADR 0007](decisions/0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md), [ADR 0011](decisions/0011-the-cockpit-reads-off-the-terminal-loop.md), [ADR 0004](decisions/0004-resolve-the-layout-per-frame-from-content-and-viewport.md) and [ADR 0005](decisions/0005-show-mappings-by-scope-not-by-repeated-root.md), the decisions behind this mechanism
 - [Drift](drift.md), what the Drift view reads
 - [Interactive Screen](../../README.md#interactive-screen), the user-facing reference

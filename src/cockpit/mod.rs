@@ -5,6 +5,7 @@
 //! the same data.
 
 pub mod app;
+pub mod reader;
 pub mod term;
 pub mod view;
 pub mod watch;
@@ -193,6 +194,26 @@ impl Session {
     /// `status` compares both ways and plans no run.
     pub fn compares_both_ways(&self) -> bool {
         self.command == "status"
+    }
+
+    /// What the cockpit holds before its first read lands: the configuration
+    /// as written, no rows, and nothing read from either side.
+    pub fn pending(&self) -> Snapshot {
+        let config = &self.config;
+        let mappings = config.mappings();
+        let plan = Plan::undiffed(mappings.clone(), self.direction);
+        Snapshot {
+            command: self.command.clone(),
+            direction: self.direction,
+            config_path: paths::tilde(config.effective_path(), config.env()),
+            sections: self.sections(&mappings, &plan, &[]),
+            mappings: mappings.iter().map(MappingView::of).collect(),
+            changes: (!self.compares_both_ways()).then(Vec::new),
+            drift: self.compares_both_ways().then(Drift::default),
+            caveats: Vec::new(),
+            home: config.env().home(),
+            plan,
+        }
     }
 
     pub fn snapshot(&self, fetch: bool) -> Result<Snapshot> {

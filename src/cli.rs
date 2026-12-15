@@ -319,7 +319,7 @@ fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
             filter,
             created,
         };
-        return match cockpit::term::run(&session, args.fetch) {
+        return match cockpit::term::run(session, args.fetch) {
             Ok(line) => {
                 println!("{line}");
                 EXIT_OK
