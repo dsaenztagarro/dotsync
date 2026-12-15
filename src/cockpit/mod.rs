@@ -16,6 +16,7 @@ use crate::error::Result;
 use crate::mapping::Mapping;
 use crate::paths::{self, VarOrigin};
 use crate::plan::{self, Filter, Plan, Report, Row};
+use crate::repo::RepoStatus;
 use crate::run::{self, Options};
 use crate::state::SyncState;
 use crate::ui::Palette;
@@ -200,14 +201,16 @@ impl Session {
         let mut views: Vec<MappingView> = mappings.iter().map(MappingView::of).collect();
         let mut caveats = Vec::new();
 
-        let (plan, changes, found) = if self.compares_both_ways() {
+        let (plan, changes, found, repos) = if self.compares_both_ways() {
             let state = SyncState::load(&config.state_path());
             let found = drift::drift(config, &state, fetch)?;
             caveats.extend(found.repo_caveats());
+            let repos = found.repos.clone();
             (
                 Plan::undiffed(mappings.clone(), self.direction),
                 None,
                 Some(found),
+                repos,
             )
         } else {
             let plan = Plan::compute(
@@ -230,7 +233,7 @@ impl Session {
                 }
             }
             let rows = plan.rows();
-            (plan, Some(rows), None)
+            (plan, Some(rows), None, repos)
         };
 
         for reference in self_references(&mappings, config.provenance()) {
@@ -245,7 +248,7 @@ impl Session {
             command: self.command.clone(),
             direction: self.direction,
             config_path: paths::tilde(config.effective_path(), config.env()),
-            sections: self.sections(&mappings, &plan, found.as_ref()),
+            sections: self.sections(&mappings, &plan, &repos),
             mappings: views,
             changes,
             drift: found,
@@ -255,7 +258,7 @@ impl Session {
         })
     }
 
-    fn sections(&self, mappings: &[Mapping], plan: &Plan, found: Option<&Drift>) -> Vec<Section> {
+    fn sections(&self, mappings: &[Mapping], plan: &Plan, repos: &[RepoStatus]) -> Vec<Section> {
         let config = &self.config;
         let env = config.env();
         let word = |on: bool| if on { "yes" } else { "no" }.to_string();
@@ -302,10 +305,6 @@ impl Session {
                 rows: environment,
             },
         ];
-        let repos = match found {
-            Some(found) => found.repos.clone(),
-            None => drift::mirror_repos(config, false),
-        };
         if !repos.is_empty() {
             sections.push(Section {
                 heading: "MIRROR",
