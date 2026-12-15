@@ -102,12 +102,13 @@ Good (ASCII):
 
 Design lives in [`dotsync-ds`](https://github.com/dsaenztagarro/dotsync-ds): the palette additions, the briefs, the pages Claude Design returns, and the generator. It extends [`cli-ds`](https://github.com/dsaenztagarro/cli-ds), the design system every terminal client shares, and its widgets arrive here as code, through `cli-ui`. This repository is code and decision records only.
 
-Exactly one file crosses the boundary, and it is data:
+Two things cross the boundary, and both are data: the token set, and the page grids the composition tests read ([ADR 0010](docs/architecture/decisions/0010-check-each-views-composition-against-its-page-state.md)).
 
 ```
 dotsync-ds/dist/tokens.toml  ->  design/tokens.toml  ->  UPDATE_TOKENS=1 cargo test --test tokens  ->  src/ui/tokens.rs
 ```
 
+- `design/frames/*.txt` are four page states as rows and columns of text, vendored by the same `make design`. A test reduces each cockpit view and its grid to an outline of regions, nesting and row order and fails when they differ.
 - `design/tokens.toml` is vendored by `make design`, stamped with the revision it came from. `src/ui/tokens.rs` is generated, and `cargo test --test tokens` fails while it is hand-edited or stale.
 - **No colour or glyph outside the token set**, the person's `[colors]` and `[icons]`, and the plain renderer's fixed defaults. A missing token is a brief to `dotsync-ds`, never a local literal.
 - **A view composes only from a closed inventory**: `cli-ui`'s widgets and the components in `ui::INVENTORY`. A widget every terminal client needs goes to `cli-ds` through its briefs.

@@ -1,0 +1,44 @@
+dotsync  ›  pull                                         5 added · 4 modified · 3 removed · � 1 invalid
+┌ 27 mappings · changes · MAPPINGS · config ──────────────────────────────────────────────────────────┐
+│  FLAGS      SCOPE            PATH                DESTINATION                                CHANGES │
+│▌ �     � �  config           nvim                                                           2 1 1│
+│            home             .ssh                                                           1      │
+│          �  config           tmux                                                           1      │
+│    �        config           cabal/config                                                   ·       │
+│             config → abs     postgresql/pg.conf  /opt/homebrew/var/$PG_VER/postgresql.conf  1      │
+│  �       �  bin              ·                                                              2 1   │
+│             home             git/gitconfig       .gitconfig                                 ·       │
+│             config           git                                                            ·       │
+│             config           ghostty                                                        1      │
+│             config           alacritty                                                      ·       │
+│             config           fish                                                           ·       │
+│             config           starship.toml                                                  ·       │
+│             config           bat                                                            ·       │
+│             config           lazygit                                                        ·       │
+│        �    config           gh                                                             ·       │
+│            config           karabiner                                                      ·       │
+│             config           direnv                                                         ·       │
+│             config           yazi                                                           ·       │
+│             home             .zshrc                                                         1      │
+│             home             .zprofile                                                      ·       │
+│             home             .editorconfig                                                  ·       │
+│             home             .curlrc                                                        ·       │
+│             home             .hushlogin                                                     ·       │
+│            data             fonts                                                          ·       │
+│             data             atuin                                                          ·       │
+│        �    cache            zsh/completions                                                ·       │
+│             HOMEBREW_PREFIX  etc/dnsmasq.conf                                               ·       │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ detail · d closes ──────────────────────────────────────────────────────────────────────────────────┐
+│src      /Users/you/Code/dotfiles/config/nvim                                                        │
+│dest     /Users/you/.config/nvim                                                                     │
+│force    � the destination is overwritten from the source                                            │
+│ignore   � lazy-lock.json                                                                            │
+│         � spell/*.spl                                                                               │
+│hooks    � nvim --headless "+Lazy! restore" +qa                                                      │
+│         � luac -p {files}                                                                           │
+│changes  2 1 1                                                                                    │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+ j/k  move  ·   /  filter  ·   d  detail  ·   tab  switch  ·   q  quit  ·   ?  keys

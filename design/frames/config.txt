@@ -1,0 +1,34 @@
+dotsync  ›  pull  ›  ~/Code/dotfiles/dotsync/dotsync.mbp.toml               5 added · 4 modified · 3 removed · � 1 invalid
+┌ 23 settings · changes · mappings · CONFIG ─────────────────────────────────────────────────────────────────────────────┐
+│  OPTIONS                                                                                                               │
+│▌ command          pull                                                                                                 │
+│  direction        PULL                                                                                                 │
+│  config           ~/Code/dotfiles/dotsync/dotsync.mbp.toml                                                             │
+│  pointer          ~/.config/dotsync/dotsync.toml                                                                       │
+│  includes         ~/Code/dotfiles/dotsync/base.toml                                                                    │
+│  apply            no — nothing is written until you confirm                                                            │
+│  force hooks      no                                                                                                   │
+│  create dest      no                                                                                                   │
+│  backups          ~/.local/state/dotsync/backups                                                                       │
+│                                                                                                                        │
+│  ENVIRONMENT                                                                                                           │
+│  HOME             /Users/you                                                                                           │
+│  MIRROR           /Users/you/Code/dotfiles                                                                             │
+│  XDG_CONFIG_HOME  /Users/you/.config                                                                                   │
+│  XDG_DATA_HOME    /Users/you/.local/share                                                                              │
+│  XDG_CACHE_HOME   /Users/you/.cache                                                                                    │
+│  HOMEBREW_PREFIX  /opt/homebrew                                                                                        │
+│  PG_VER           postgresql@16                                                                                        │
+│  TMUX_TMPDIR      unset — resolves to nothing                                                                          │
+│                                                                                                                        │
+│  HOOKS TO RUN                                                                                                          │
+│  nvim             nvim --headless "+Lazy! restore" +qa                                                                 │
+│                   luac -p ~/.config/nvim/lua/plugins/lsp.lua ~/.config/nvim/lua/plugins/oil.lua ~/.config/nvim/init.lua│
+│  tmux             tmux -S /default source-file ~/.config/tmux/tmux.conf                                                │
+│  bin              chmod +x ~/.local/bin/git-wip ~/.local/bin/tm                                                        │
+│                                                                                                                        │
+│  NOTICES                                                                                                               │
+│  overwritten      ~/.config/dotsync/dotsync.toml                                                                       │
+│  row 1 of 23                                                                                                           │
+└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ j/k  move  ·   /  filter  ·   tab  switch  ·   q  quit  ·   ?  keys
