@@ -85,5 +85,5 @@ The plain output prints this as the *Config synced by this run* block, and the c
 ## See also
 
 - [ADR 0009](decisions/0009-a-configuration-is-self-contained-and-strict.md), the decision behind the format's strictness and `[vars]`
-- [Configuration](../../README.md#configuration), the user-facing reference
+- [Writing the configuration](../guides/configuration.md), the user-facing guide
 - [The TUI cockpit](tui-cockpit.md) and [Drift](drift.md), the other consumers of the resolved configuration

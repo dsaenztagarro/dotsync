@@ -52,4 +52,4 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 - [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md), the decision behind this mechanism
 - [The TUI cockpit](tui-cockpit.md), which draws the Drift view and applies its rows
-- [Switching machines](../../README.md#switching-machines), the user-facing guide
+- [Switching machines](../guides/switching-machines.md), the user-facing guide
