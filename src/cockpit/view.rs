@@ -2294,4 +2294,235 @@ mod tests {
             ]
         );
     }
+
+    // Composition parity with the design pages. A page state and a frame
+    // drawn at the same size are each reduced to an outline: the header,
+    // each panel with its title, what the panel holds in order, and the
+    // footer's keys. Colour, spacing and the sample's own words are not in
+    // it. The page grids under design/frames are vendored by `make design`.
+
+    fn outline(lines: &[String]) -> Vec<String> {
+        let digits = |text: &str| -> String {
+            let mut out = String::new();
+            for c in text.chars() {
+                if c.is_ascii_digit() {
+                    if !out.ends_with('N') {
+                        out.push('N');
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        let drawn: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
+        let mut out = Vec::new();
+        let mut detail = false;
+        let last = drawn.len().saturating_sub(1);
+        for (at, line) in drawn.iter().enumerate() {
+            let first = line.chars().next().unwrap_or(' ');
+            if at == 0 {
+                out.push("header".to_string());
+            } else if matches!(first, '┌' | '┏') {
+                let title: String = line
+                    .chars()
+                    .skip(1)
+                    .collect::<String>()
+                    .trim_end_matches(['─', '━', '┐', '┓', ' '])
+                    .trim()
+                    .to_string();
+                detail = title.starts_with("detail");
+                out.push(format!("panel {}", digits(&title)));
+            } else if matches!(first, '└' | '┗') {
+                out.push("end".to_string());
+            } else if matches!(first, '│' | '┃') {
+                let inner: String = line
+                    .chars()
+                    .skip(1)
+                    .collect::<String>()
+                    .trim_end_matches(['│', '┃', ' '])
+                    .to_string();
+                let indent = inner.len() - inner.trim_start().len();
+                let text = inner.trim().trim_start_matches('▌').trim();
+                let words: Vec<&str> = text.split_whitespace().collect();
+                let caps = !words.is_empty()
+                    && words
+                        .iter()
+                        .all(|w| w.chars().all(|c| c.is_ascii_uppercase()));
+                let entry = if text.is_empty() {
+                    continue;
+                } else if detail {
+                    if indent > 1 {
+                        continue;
+                    }
+                    format!("label {}", words[0])
+                } else if text.starts_with("row ") && text.contains(" of ") {
+                    "position".to_string()
+                } else if caps {
+                    format!("caps {}", words.join(" "))
+                } else {
+                    "rows".to_string()
+                };
+                if out.last() != Some(&entry) || entry != "rows" {
+                    out.push(entry);
+                }
+            } else if at == last {
+                let keys: Vec<&str> = line
+                    .split_whitespace()
+                    .filter(|w| *w != "·")
+                    .step_by(2)
+                    .collect();
+                out.push(format!("footer {}", keys.join(" ")));
+            }
+        }
+        out
+    }
+
+    /// The page's grid and the size it was drawn at.
+    fn page(grid: &str) -> (Vec<String>, u16, u16) {
+        let lines: Vec<String> = grid.lines().map(str::to_string).collect();
+        let cols = lines[1].chars().count() as u16;
+        (lines.clone(), cols, lines.len() as u16)
+    }
+
+    /// Every entry of `ours` of this kind is in the page's, in the page's
+    /// order: a fixture need not fill every section the sample does.
+    fn in_order(ours: &[String], theirs: &[String], kind: &str) -> bool {
+        let mut rest = theirs.iter().filter(|e| e.starts_with(kind));
+        ours.iter()
+            .filter(|e| e.starts_with(kind))
+            .all(|e| rest.any(|t| t == e))
+    }
+
+    fn regions(outline: &[String]) -> Vec<String> {
+        let mut kept: Vec<String> = outline
+            .iter()
+            .filter(|e| !e.starts_with("label ") && !e.starts_with("caps "))
+            .cloned()
+            .collect();
+        kept.dedup_by(|a, b| a == "rows" && b == "rows");
+        kept
+    }
+
+    fn assert_composed_as_the_page(app: &mut App, grid: &str) {
+        assert_composed(app, grid, &[]);
+    }
+
+    /// `allowed` are entries the page's rules draw that its sample row has
+    /// nothing to show for.
+    fn assert_composed(app: &mut App, grid: &str, allowed: &[&str]) {
+        let (theirs, cols, rows) = page(grid);
+        let ours: Vec<String> = outline(&draw(app, &Palette::plain(), cols, rows))
+            .into_iter()
+            .filter(|entry| !allowed.contains(&entry.as_str()))
+            .collect();
+        let theirs = outline(&theirs);
+        assert_eq!(
+            regions(&ours),
+            regions(&theirs),
+            "\nours: {ours:#?}\npage: {theirs:#?}"
+        );
+        for kind in ["label ", "caps "] {
+            assert!(
+                in_order(&ours, &theirs, kind),
+                "\nours: {ours:#?}\npage: {theirs:#?}"
+            );
+        }
+        assert!(
+            ours.iter().any(|e| e.starts_with("label "))
+                == theirs.iter().any(|e| e.starts_with("label "))
+        );
+    }
+
+    #[test]
+    fn the_changes_view_has_the_regions_nesting_and_row_order_of_its_page_state() {
+        let world = World::new();
+        let deep = "a-folder-with-a-long-name/and-another-one-inside-it";
+        for at in 0..10 {
+            world.write(&format!("local/{deep}/added{at:02}"), "x");
+        }
+        let old: Vec<String> = (0..200).map(|n| format!("line {n}")).collect();
+        let mut new = old.clone();
+        for at in [3, 60, 120, 180] {
+            new[at] = format!("changed {at}");
+        }
+        world.write("mirror/long", &(old.join("\n") + "\n"));
+        world.write("local/long", &(new.join("\n") + "\n"));
+        let (_, mut app) = world.app("push");
+        press(&mut app, "G");
+        assert_composed_as_the_page(&mut app, include_str!("../../design/frames/changes.txt"));
+    }
+
+    #[test]
+    fn the_drift_view_has_the_regions_nesting_and_row_order_of_its_page_state() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        world.write("mirror/theirs", "y");
+        world.write("local/both", "a");
+        world.write("mirror/both", "b");
+        let (_, mut app) = world.app("status");
+        // The page's sample row has no content to compare; a row that has
+        // one ends its detail on the diff.
+        let grid = include_str!("../../design/frames/drift.txt");
+        assert_composed(&mut app, grid, &["label diff"]);
+    }
+
+    #[test]
+    fn the_mappings_view_has_the_regions_nesting_and_row_order_of_its_page_state() {
+        let world = World::new();
+        world.write("local/init.lua", "x");
+        let deep = "a-folder-with-a-long-name/and-another-one-inside-it/and-a-third";
+        world.write(&format!("local-{deep}/f"), "x");
+        world.write(&format!("mirror-{deep}/f"), "y");
+        let session = world.configured(
+            "pull",
+            &format!(
+                "force = true\nignore = [\"lazy-lock.json\"]\nhooks = {{ post_pull = \"true\" }}\n\n\
+                 [[sync.mappings]]\nlocal = \"$ROOT/local-{deep}\"\nremote = \"$ROOT/mirror-{deep}\"\n"
+            ),
+        );
+        let mut app = App::new(session.snapshot(false).unwrap());
+        press(&mut app, "\t");
+        assert_composed_as_the_page(&mut app, include_str!("../../design/frames/mappings.txt"));
+    }
+
+    #[test]
+    fn the_config_view_has_the_regions_nesting_and_row_order_of_its_page_state() {
+        let world = World::new();
+        world.write("local/init.lua", "x");
+        // Enough hooks due to run that the settings outgrow the panel.
+        let mut more = String::new();
+        for n in 0..30 {
+            world.write(&format!("mirror{n:02}/f"), "x");
+            std::fs::create_dir_all(world.at(&format!("local{n:02}"))).unwrap();
+            more.push_str(&format!(
+                "\n[[sync.mappings]]\nlocal = \"$ROOT/local{n:02}\"\nremote = \"$ROOT/mirror{n:02}\"\n\
+                 hooks = {{ post_pull = \"true\" }}\n"
+            ));
+        }
+        let session = world.configured("pull", &more);
+        let mut app = App::new(session.snapshot(false).unwrap());
+        press(&mut app, "\t\t");
+        assert_composed_as_the_page(&mut app, include_str!("../../design/frames/config.txt"));
+    }
+
+    #[test]
+    fn the_composition_check_ignores_colour_and_padding() {
+        let tight = vec![
+            "dotsync  ›  pull".to_string(),
+            "┌ 2 changes · CHANGES ─┐".to_string(),
+            "│▌ [ ] + a│".to_string(),
+            "└──┘".to_string(),
+            " j/k  move  ·   ?  keys".to_string(),
+        ];
+        let loose = vec![
+            "dotsync  ›  push        1 added".to_string(),
+            "┏ 14 changes · CHANGES ━━━━━━━┓".to_string(),
+            "┃ ▌ [ ] ~ b            ┃".to_string(),
+            "┃   [ ] ~ c            ┃".to_string(),
+            "┗━━━━━━━━━┛".to_string(),
+            "  j/k   move      ?    keys".to_string(),
+        ];
+        assert_eq!(outline(&tight), outline(&loose));
+    }
 }

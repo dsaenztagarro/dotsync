@@ -1,0 +1,26 @@
+dotsync  ›  status                 2 push · 2 pull · 1 conflict · 1 differs · � 1 invalid
+┌ 6 files · DRIFT · mappings · config ──────────────────────────────────────────────────┐
+│  [ ] push       $XDG_CONFIG_HOME/nvim/init.lua   changed here since the last sync     │
+│▌ [ ] push       ~/.zshrc                         changed here since the last sync     │
+│  [ ] pull       $XDG_CONFIG_HOME/tmux/tmux.conf  the mirror changed since the last syn│
+│  [ ] pull       ~/.local/bin/tm                  only the mirror has it               │
+│  [ ] conflict   $XDG_CONFIG_HOME/ghostty/config  both sides changed since the last syn│
+│  [ ] differs    $XDG_CONFIG_HOME/git/config      no record of a last sync             │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+┌ detail · d closes ────────────────────────────────────────────────────────────────────┐
+│path     ~/.zshrc                                                                      │
+│lean     push — the machine is ahead; a push would carry it to the mirror              │
+│why      changed here since the last sync                                              │
+│mapping  home  .zshrc                                                                  │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
+
+ j/k  move  ·   space  tick  ·   a  apply  ·   p/l  push/pull  ·   /  filter  ·   ?  keys

@@ -37,3 +37,4 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0007](0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md) | The cockpit applies, one file at a time, in either direction | Accepted |
 | [0008](0008-classify-drift-against-the-last-synced-content.md) | Classify drift against the last-synced content | Accepted |
 | [0009](0009-a-configuration-is-self-contained-and-strict.md) | A configuration is self-contained and strict | Accepted |
+| [0010](0010-check-each-views-composition-against-its-page-state.md) | Check each view's composition against its page state | Accepted |

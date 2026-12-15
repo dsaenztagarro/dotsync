@@ -1,0 +1,30 @@
+dotsync  ›  diff                  2 added · 5 modified · 4 removed · � 1 invalid
+┌ 11 changes · CHANGES · mappings · config ────────────────────────────────────┐
+│  [ ]   $MIRROR/config/nvim/lua/plugins/telescope.lua                        │
+│  [ ]   $MIRROR/config/nvim/init.lua                                         │
+│  [ ]   $MIRROR/config/postgresql/pg.conf                                    │
+│▌ [ ]   $MIRROR/config/tmux/tmux.conf                                        │
+│  row 5 of 11                                                                 │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ detail · d closes ───────────────────────────────────────────────────────────┐
+│path     $MIRROR/config/tmux/tmux.conf                                        │
+│kind      modified                                                           │
+│mapping  � config  tmux                                                       │
+│                                                                              │
+│diff     @@ -3,7 +3,8 @@ # prefix                                             │
+│          set -g prefix C-a                                                   │
+│          unbind C-b                                                          │
+│         -set -g base-index 0                                                 │
+│         +set -g base-index 1                                                 │
+│         +setw -g pane-base-index 1                                           │
+│          set -g mouse on                                                     │
+│         +3 hunks · enter                                                     │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+ j/k  move  ·   space  tick  ·   a  apply  ·   /  filter  ·   ?  keys
