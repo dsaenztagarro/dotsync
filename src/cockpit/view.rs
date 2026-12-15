@@ -140,21 +140,13 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         lines.len() as u16 + 2,
     );
     render_list(frame, list_area, app, tall, palette);
-    if let Some(pane_area) = pane_area {
+    if let Some(mut pane_area) = pane_area {
+        let shown = fit_hunks(lines, pane_area.height.saturating_sub(2) as usize, palette);
+        pane_area.height = pane_area.height.min(shown.len() as u16 + 2);
         let block = panel("detail", Focus::Idle, palette);
         let inner = block.inner(pane_area);
         frame.render_widget(block, pane_area);
         draw_title_meta(frame, pane_area, "detail", "d closes", palette.muted());
-        let room = inner.height as usize;
-        let mut shown: Vec<Line> = lines.clone();
-        if shown.len() > room {
-            let more = shown.len() - room + 1;
-            shown.truncate(room.saturating_sub(1));
-            shown.push(Line::styled(
-                format!("… {more} more · enter shows all"),
-                palette.muted(),
-            ));
-        }
         frame.render_widget(Paragraph::new(shown), inner);
     }
     match &app.mode {
@@ -964,6 +956,58 @@ fn selected_name(app: &App) -> Option<String> {
     }
 }
 
+/// The detail's lines in `room` rows. A diff too long for them shows the
+/// whole hunks that fit and counts the rest, never stopping inside a hunk;
+/// when not even the first hunk fits, the lines are cut and the last says
+/// how many lie below.
+fn fit_hunks(mut lines: Vec<Line<'static>>, room: usize, palette: &Palette) -> Vec<Line<'static>> {
+    if lines.len() <= room {
+        return lines;
+    }
+    let text = |line: &Line| -> String { line.spans.iter().map(|s| s.content.as_ref()).collect() };
+    let starts: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            text(line)
+                .chars()
+                .skip(LABEL)
+                .collect::<String>()
+                .starts_with("@@ ")
+        })
+        .map(|(at, _)| at)
+        .collect();
+    let end_of = |hunk: usize| starts.get(hunk + 1).copied().unwrap_or(lines.len());
+    let whole = (0..starts.len())
+        .take_while(|&hunk| end_of(hunk) < room)
+        .count();
+    let last = if whole == 0 {
+        let more = lines.len() - room + 1;
+        lines.truncate(room.saturating_sub(1));
+        format!("… {more} more · enter shows all")
+    } else {
+        let left = starts.len() - whole;
+        lines.truncate(starts[whole]);
+        format!("+{left} hunk{} · enter", crate::plan::plural(left))
+    };
+    lines.push(Line::from(vec![
+        Span::raw(" ".repeat(LABEL)),
+        Span::styled(last, palette.muted()),
+    ]));
+    lines
+}
+
+/// An overlay's lines in `room` rows: one too long counts what lies below.
+fn counted(mut lines: Vec<Line<'static>>, room: usize, palette: &Palette) -> Vec<Line<'static>> {
+    if lines.len() > room && room > 0 {
+        let kept = room - 1;
+        let more = lines.len() - kept;
+        lines.truncate(kept);
+        lines.push(Line::styled(format!("… {more} more"), palette.muted()));
+    }
+    lines
+}
+
 /// A line that does not fit `max` cells, ended on an ellipsis.
 fn cut(line: Line<'static>, max: usize) -> Line<'static> {
     if line.width() <= max || max == 0 {
@@ -1339,7 +1383,8 @@ fn render_confirm(
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
-    frame.render_widget(Paragraph::new(lines), inner);
+    let shown = counted(lines, inner.height as usize, palette);
+    frame.render_widget(Paragraph::new(shown), inner);
 }
 
 /// What an apply left unfinished: the writes that failed, each with its cause,
@@ -1529,9 +1574,8 @@ fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     draw_title_meta(frame, area, "keys", "? closes", palette.muted());
-    let shown: Vec<Line> = lines
+    let shown: Vec<Line> = counted(lines, inner.height as usize, palette)
         .into_iter()
-        .take(inner.height as usize)
         .map(|line| cut(line, inner.width as usize))
         .collect();
     frame.render_widget(Paragraph::new(shown), inner);
@@ -1731,6 +1775,32 @@ mod tests {
             .find(|line| line.contains("┏ keys"))
             .expect("the key list is drawn");
         assert!(!top.starts_with('┏'), "{top}");
+    }
+
+    #[test]
+    fn a_long_diff_in_the_panel_shows_whole_hunks_and_counts_the_rest() {
+        let world = World::new();
+        let old: Vec<String> = (0..60).map(|n| format!("line {n}")).collect();
+        let mut new = old.clone();
+        new[2] = "changed early".into();
+        new[50] = "changed late".into();
+        world.write("mirror/long", &(old.join("\n") + "\n"));
+        world.write("local/long", &(new.join("\n") + "\n"));
+        let (_, mut app) = world.app("push");
+        let text = screen(&mut app, 80, 22);
+        assert!(text.contains("changed early"), "{text}");
+        assert!(text.contains("+1 hunk · enter"), "{text}");
+        assert!(!text.contains("changed late"), "{text}");
+    }
+
+    #[test]
+    fn a_key_list_too_tall_for_the_body_counts_what_lies_below_and_names_no_key() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "?");
+        let text = screen(&mut app, 100, 12);
+        assert!(text.contains(" more"), "{text}");
+        assert!(text.contains("… "), "{text}");
+        assert!(!text.contains("scroll"), "{text}");
     }
 
     #[test]

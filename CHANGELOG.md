@@ -10,6 +10,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **A long diff in the detail panel shows whole hunks.** As many hunks as fit are drawn, then one line counts the rest, `+3 hunks · enter`; when not even the first fits, it is cut and the last line says how many lines lie below. A key list or confirmation too tall for the terminal ends on a line counting what it could not show.
+
 - **The detail panel takes only the room it needs.** It sits beside the list when the list leaves 44 columns spare, as wide as its own rows and at most two fifths of the terminal, and as tall as its rows; otherwise it goes below, both panels hugging their rows and the list keeping five. Under twelve rows it is not drawn, and under ten the caveats and the column header give way. A list longer than its panel ends on a line saying where the cursor is. A key list line too long for a narrow terminal ends on an ellipsis, and a mapping's detail wraps like every other.
 
 - **An apply that did not go cleanly holds the screen.** When a write or a hook fails, the cockpit lists every write that failed with its cause and the advice for it, then every hook that ran with what a failed one printed, under one line saying how many of the files asked for were written. Any key returns to the list. It was one notice naming the first failure only.
