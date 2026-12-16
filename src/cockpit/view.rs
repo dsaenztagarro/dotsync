@@ -1304,9 +1304,16 @@ fn render_describe(
     lines: Vec<Line<'static>>,
     palette: &Palette,
 ) {
-    let position = format!(" {} of {} ", app.cursor() + 1, app.visible().len());
+    let mut position = vec![Span::raw(" ")];
+    if let Some(ticked) = app.cursor_ticked() {
+        position.extend([tick(ticked, palette), Span::raw(" ")]);
+    }
+    position.push(Span::styled(
+        format!("{} of {} ", app.cursor() + 1, app.visible().len()),
+        palette.muted(),
+    ));
     let mut block = panel("detail", Focus::Held, palette)
-        .title_top(Line::from(Span::styled(position, palette.muted())).alignment(Alignment::Right));
+        .title_top(Line::from(position).alignment(Alignment::Right));
     let inner = block.inner(body);
     let height = inner.height as usize;
     app.clamp_scroll(lines.len(), height);
@@ -1887,6 +1894,17 @@ mod tests {
         assert!(lines[1].contains(" 2 of 2 "), "{}", lines[1]);
         assert!(!lines.join("\n").contains("2 changes"));
         assert!(lines[19].contains("  esc   back"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn the_full_view_shows_whether_its_file_is_ticked() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "\n");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(lines[1].contains(" [ ] 1 of 2 "), "{}", lines[1]);
+        press(&mut app, " K");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(lines[1].contains(" [x] 1 of 2 "), "{}", lines[1]);
     }
 
     #[test]
