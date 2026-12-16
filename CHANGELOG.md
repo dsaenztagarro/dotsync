@@ -8,6 +8,10 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ## [Unreleased]
 
+### Changed
+
+- **Moving the cursor never moves the list.** The detail panel's size no longer follows the selected file's diff: below the list, the list keeps its rows up to half the terminal and the panel takes the rest; beside it, the panel keeps one width. A long diff still shows whole hunks and counts the rest ([ADR 0012](docs/architecture/decisions/0012-the-cursor-never-moves-the-list.md)).
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

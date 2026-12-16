@@ -1,6 +1,6 @@
 # 0004. Resolve the cockpit's layout per frame from content and viewport
 
-**Status:** Accepted · **Scope:** presentation layer (`internal/render/tui`) · **Decision:** every frame resolves a layout plan from the measured content and the current terminal size — columns size to content, the panel moves beside the list when there is room, rows split in two when there is not — instead of dividing the viewport proportionally.
+**Status:** Accepted; the panel's width and the stacked split superseded by [0012](0012-the-cursor-never-moves-the-list.md) · **Scope:** presentation layer (`internal/render/tui`) · **Decision:** every frame resolves a layout plan from the measured content and the current terminal size — columns size to content, the panel moves beside the list when there is room, rows split in two when there is not — instead of dividing the viewport proportionally.
 
 The first cut of the cockpit divided the available width between source and destination. That is invisible at 80 columns and unusable at 236: on a 32" screen the arrow sat a hundred columns from the path it belonged to, the direction badge was two hundred columns from the title, and a two-line detail panel was stretched across the full width and pinned twenty blank rows below the row it described. This records the rules that replaced it.
 

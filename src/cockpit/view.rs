@@ -123,12 +123,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     } else {
         Vec::new()
     };
-    let pane_width = if beside {
-        let widest = lines.iter().map(Line::width).max().unwrap_or(0);
-        (widest.max(20) + 4).min(cap) as u16
-    } else {
-        body.width
-    };
+    let pane_width = if beside { cap as u16 } else { body.width };
     let fixed = 2
         + shown_caveats(app, tall).len() as u16
         + u16::from(tall && app.current() == Tab::Mappings);
@@ -196,10 +191,13 @@ enum Pane {
     Below,
 }
 
-/// Where the list and the detail go. Beside, the detail takes its own width
-/// and hugs its rows while the list keeps the body's height. Below, both hug
-/// their rows; when they cannot, the list keeps five rows and the detail is
-/// cut, and a detail left with no row of its own is not drawn.
+/// Where the list and the detail go. The list's region depends on the body
+/// and its row count only, never on the selected row, so moving the cursor
+/// never moves the list (ADR 0012). Beside, the detail takes the width given
+/// to it and hugs its rows while the list keeps the body's height. Below, the
+/// list hugs its rows up to half the body, never fewer than five, and the
+/// detail hugs its rows in what is left; a detail left with no row of its own
+/// is not drawn.
 fn split(
     body: Rect,
     pane: Option<Pane>,
@@ -224,11 +222,7 @@ fn split(
         }
         Some(Pane::Below) => {
             let cap = body.height.saturating_sub(fixed).max(1);
-            let keep = rows.min(if rows > 4 { 5 } else { rows });
-            let mut shown = rows.min(cap.saturating_sub(pane_wanted));
-            if shown < keep {
-                shown = keep.min(cap);
-            }
+            let shown = rows.min((cap / 2).max(5)).min(cap);
             let pane_height = pane_wanted.min(body.height.saturating_sub(fixed + shown));
             if pane_height < 3 {
                 return (body, None);
@@ -1809,6 +1803,53 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_cursor_onto_a_long_diff_never_moves_the_list() {
+        let world = World::new();
+        let deep = "a-folder-with-a-long-name/and-another-one-inside-it";
+        for at in 0..12 {
+            world.write(&format!("local/{deep}/added{at:02}"), "x");
+        }
+        let old: Vec<String> = (0..60).map(|n| format!("line {n}")).collect();
+        let mut new = old.clone();
+        for at in (0..60).step_by(8) {
+            new[at] = format!("changed {at}");
+        }
+        world.write("mirror/long", &(old.join("\n") + "\n"));
+        world.write("local/long", &(new.join("\n") + "\n"));
+        let (_, mut app) = world.app("push");
+        let list_ends = |lines: &[String]| {
+            lines
+                .iter()
+                .position(|line| line.starts_with('┗'))
+                .expect("the list closes")
+        };
+
+        for (cols, rows) in [(80, 30), (200, 40)] {
+            press(&mut app, "g");
+            let on_short = draw(&mut app, &Palette::plain(), cols, rows);
+            press(&mut app, "G");
+            let on_long = draw(&mut app, &Palette::plain(), cols, rows);
+            assert!(
+                on_long.iter().any(|line| line.contains("changed 0")),
+                "{on_long:#?}"
+            );
+            if cols == 80 {
+                assert_eq!(list_ends(&on_short), list_ends(&on_long));
+                assert!(list_ends(&on_long) > 12, "{on_long:#?}");
+            } else {
+                let edge = |lines: &[String]| {
+                    let cells: Vec<char> = lines[2].chars().collect();
+                    cells
+                        .iter()
+                        .rposition(|&c| c == '┃')
+                        .expect("the list's right edge")
+                };
+                assert_eq!(edge(&on_short[..]), edge(&on_long[..]));
+            }
+        }
+    }
+
+    #[test]
     fn a_key_list_too_tall_for_the_body_counts_what_lies_below_and_names_no_key() {
         let (_world, mut app) = pending_push();
         press(&mut app, "?");
@@ -2498,7 +2539,7 @@ mod tests {
     fn the_changes_view_has_the_regions_nesting_and_row_order_of_its_page_state() {
         let world = World::new();
         let deep = "a-folder-with-a-long-name/and-another-one-inside-it";
-        for at in 0..10 {
+        for at in 0..30 {
             world.write(&format!("local/{deep}/added{at:02}"), "x");
         }
         let old: Vec<String> = (0..200).map(|n| format!("line {n}")).collect();
