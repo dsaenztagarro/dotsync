@@ -8,6 +8,10 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ## [Unreleased]
 
+### Added
+
+- **The full view after `enter` ticks the file and steps to the next.** `space` ticks the file and opens the next one, as it does in the list, and `J/K` step between files; the title shows whether the file is ticked, and the footer names both keys. Paging stays on `pgup`/`pgdn`.
+
 ### Changed
 
 - **Moving the cursor never moves the list.** The detail panel's size no longer follows the selected file's diff: below the list, the list keeps its rows up to half the terminal and the panel takes the rest; beside it, the panel keeps one width. A long diff still shows whole hunks and counts the rest ([ADR 0012](docs/architecture/decisions/0012-the-cursor-never-moves-the-list.md)).

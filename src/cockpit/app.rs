@@ -531,6 +531,24 @@ impl App {
         self.asked.is_some()
     }
 
+    /// Ticks the row under the cursor, or unticks it; false for a row that
+    /// cannot be ticked.
+    fn toggle_tick(&mut self) -> bool {
+        let Some(path) = self.tick_key() else {
+            return false;
+        };
+        if !self.ticked.remove(&path) {
+            self.ticked.insert(path);
+        }
+        true
+    }
+
+    /// Whether the row under the cursor is ticked; `None` for a row that
+    /// cannot be.
+    pub fn cursor_ticked(&self) -> Option<bool> {
+        self.tick_key().map(|path| self.ticked.contains(&path))
+    }
+
     fn tick_key(&self) -> Option<String> {
         match self.selected() {
             Selected::Change(row) => Some(row.change.dest.clone()),
@@ -722,7 +740,13 @@ impl App {
                 }
                 KeyCode::Char('j') | KeyCode::Down => self.scroll_to(scroll + 1),
                 KeyCode::Char('k') | KeyCode::Up => self.scroll_to(scroll - 1),
-                KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_to(scroll + 15),
+                KeyCode::PageDown => self.scroll_to(scroll + 15),
+                KeyCode::Char(' ') => {
+                    if self.toggle_tick() {
+                        self.move_cursor(self.cursor() as isize + 1);
+                        self.scroll_to(0);
+                    }
+                }
                 KeyCode::PageUp => self.scroll_to(scroll - 15),
                 KeyCode::Char('g') => self.scroll_to(0),
                 KeyCode::Char('G') => self.scroll_to(isize::MAX),
@@ -783,10 +807,7 @@ impl App {
                 }
             }
             KeyCode::Char(' ') => {
-                if let Some(path) = self.tick_key() {
-                    if !self.ticked.remove(&path) {
-                        self.ticked.insert(path);
-                    }
+                if self.toggle_tick() {
                     self.move_cursor(cursor + 1);
                 }
             }
@@ -835,8 +856,16 @@ impl App {
             (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
             (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
             (Mode::Done(_), _) => vec![Hint::fixed("esc", "back")],
+            (Mode::Describe { .. }, Tab::Changes | Tab::Drift) => vec![
+                Hint::fixed("j/k", "scroll"),
+                Hint::ranked("space", "tick", "tick", 3),
+                Hint::ranked("J/K", "file", "file", 2),
+                Hint::fixed("esc", "back"),
+                KEYS,
+            ],
             (Mode::Describe { .. }, _) => vec![
                 Hint::fixed("j/k", "scroll"),
+                Hint::ranked("J/K", "row", "row", 2),
                 Hint::fixed("esc", "back"),
                 KEYS,
             ],
@@ -1211,6 +1240,45 @@ pub(crate) mod tests {
 
         press(&mut app, "\x1b");
         assert_eq!(app.mode, Mode::List);
+    }
+
+    #[test]
+    fn space_in_the_full_view_ticks_the_file_and_opens_the_next_one() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n ");
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert_eq!(app.cursor(), 1);
+        assert_eq!(app.ticked.len(), 1);
+        press(&mut app, "K ");
+        assert!(
+            app.ticked.is_empty(),
+            "space ticks and unticks, as in the list"
+        );
+    }
+
+    #[test]
+    fn space_in_the_full_view_of_a_row_that_cannot_be_ticked_does_nothing() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\t\n ");
+        assert_eq!(app.current(), Tab::Mappings);
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert!(app.ticked.is_empty());
+    }
+
+    #[test]
+    fn the_full_views_footer_names_tick_and_the_next_file() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n");
+        let keys: Vec<&str> = app.hints().iter().map(|hint| hint.key).collect();
+        assert!(keys.contains(&"space") && keys.contains(&"J/K"), "{keys:?}");
     }
 
     #[test]
