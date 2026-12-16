@@ -110,6 +110,8 @@ impl Reads {
                 }
             }
             Done::Diff { ask, diff } => app.diff_ready(&ask, diff),
+            Done::Settled { generation, .. } if generation != self.asked => {}
+            Done::Settled { drift, .. } => app.settle(*drift),
         }
     }
 
@@ -162,7 +164,7 @@ fn event_loop(
             }
         }
         terminal.draw(|frame| view::render(frame, app, &session.palette))?;
-        let busy = app.loading || app.diff_pending();
+        let busy = app.loading || app.diff_pending() || app.settling();
         if !event::poll(if busy && !reads.reader_stopped {
             BUSY
         } else {
@@ -268,6 +270,7 @@ pub fn run_blocking(error: &ConfigError, palette: &Palette) -> std::io::Result<(
 mod tests {
     use super::*;
     use crate::cockpit::app::tests::{World, press};
+    use crate::drift::Lean;
 
     fn apply_everything(session: &Session, app: &mut App) {
         press(app, "A");
@@ -306,6 +309,50 @@ mod tests {
             app.notification.is_none(),
             "the first read lands without a notice"
         );
+    }
+
+    #[test]
+    fn a_row_only_the_mirrors_history_classifies_is_listed_first_and_takes_its_lean_after() {
+        use crate::repo::tests::run;
+        let world = World::new();
+        let mirror = world.at("mirror");
+        run(&mirror, &["init", "-q", "-b", "main"]);
+        world.write("mirror/f", "v1\n");
+        run(&mirror, &["add", "."]);
+        run(&mirror, &["commit", "-q", "-m", "v1"]);
+        world.write("mirror/f", "v2\n");
+        run(&mirror, &["commit", "-q", "-am", "v2"]);
+        world.write("local/f", "v1\n");
+
+        let session = Arc::new(world.session("status"));
+        let mut app = App::waiting(session.pending());
+        let reader = Reader::start(Arc::clone(&session));
+        let mut reads = Reads::default();
+        reads.ask(&reader, &mut app, false, Purpose::First);
+        let reason = |app: &App| app.snapshot.drift.as_ref().unwrap().rows[0].reason;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        while !matches!(seen.last(), Some(Some(Lean::Pull))) {
+            assert!(Instant::now() < deadline, "the history never answered");
+            for done in reader.take(BUSY).expect("the reader runs") {
+                let settles = matches!(done, Done::Settled { .. });
+                reads.land(&mut app, done);
+                if settles {
+                    seen.push(Some(app.snapshot.drift.as_ref().unwrap().rows[0].lean));
+                } else if app.landed && seen.is_empty() {
+                    assert_eq!(
+                        reason(&app),
+                        "never synced here; reading the mirror's history"
+                    );
+                    assert!(app.settling());
+                    seen.push(None);
+                }
+            }
+        }
+        assert_eq!(seen, [None, Some(Lean::Pull)]);
+        assert_eq!(reason(&app), "this machine holds an earlier commit of it");
+        assert!(!app.settling());
     }
 
     #[test]

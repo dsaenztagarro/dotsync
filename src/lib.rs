@@ -10,6 +10,7 @@ pub mod engine;
 pub mod error;
 pub mod fnmatch;
 pub mod fsutil;
+pub mod history;
 pub mod hook;
 pub mod manifest;
 pub mod mapping;

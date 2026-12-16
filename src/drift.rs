@@ -12,6 +12,7 @@ use std::io;
 use crate::config::{Config, Direction};
 use crate::engine::{self, Change, Kind};
 use crate::fsutil::modified;
+use crate::history::History;
 use crate::mapping::Mapping;
 use crate::paths;
 use crate::plan::Row;
@@ -67,6 +68,13 @@ pub struct DriftRow {
 }
 
 impl DriftRow {
+    /// What tells this row from every other in a read: its mapping and its
+    /// path inside it. A machine path alone does not, since two mappings can
+    /// share a machine folder.
+    pub fn id(&self) -> (usize, &str) {
+        (self.mapping, &self.rel)
+    }
+
     /// Whether this row can be sent in `direction`: a file one side lacks
     /// can only travel from the side that has it.
     pub fn can(&self, direction: Direction) -> bool {
@@ -107,6 +115,9 @@ pub struct Drift {
     pub mappings: Vec<Mapping>,
     /// Each git repository a mirror path lives in.
     pub repos: Vec<RepoStatus>,
+    /// The rows only the mirror's history can classify, by [`DriftRow::id`],
+    /// under the repository that holds them; [`settle`] answers them.
+    pub unsettled: Vec<(String, Vec<(usize, String)>)>,
 }
 
 impl Drift {
@@ -204,14 +215,23 @@ pub fn repo_caveats(repos: &[RepoStatus]) -> Vec<String> {
     caveats
 }
 
-/// Reads every two-way mapping in both directions. `fetch` asks each mirror
-/// repository's remote first, so "behind" is true as of now.
+/// Reads every two-way mapping in both directions and classifies every row.
+/// `fetch` asks each mirror repository's remote first, so "behind" is true as
+/// of now.
 pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift> {
+    let mut found = read(config, state, fetch)?;
+    settle(&mut found, &mut History::of(config));
+    Ok(found)
+}
+
+/// Reads every two-way mapping in both directions, classifying every row but
+/// those only the mirror's history can, which it lists in
+/// [`Drift::unsettled`] and leaves leaning nowhere.
+pub fn read(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift> {
     let mappings = config.sync_mappings(Direction::Push);
     let mut rows = Vec::new();
     let mut found = Roots::default();
-    // Rows with no sync record, by the repository whose history classifies them.
-    let mut unsynced: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut unsettled: Vec<(String, Vec<(usize, String)>)> = Vec::new();
 
     for (at, mapping) in mappings.iter().enumerate() {
         if !mapping.valid() {
@@ -228,11 +248,12 @@ pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drif
                     let (lean, reason) = match (classify(state, &change.src, &change.dest), &root) {
                         (Some(classified), _) => classified,
                         (None, Some(root)) => {
-                            match unsynced.iter_mut().find(|(known, _)| known == root) {
-                                Some((_, waiting)) => waiting.push(rows.len()),
-                                None => unsynced.push((root.clone(), vec![rows.len()])),
+                            let id = (at, change.rel.clone());
+                            match unsettled.iter_mut().find(|(known, _)| known == root) {
+                                Some((_, waiting)) => waiting.push(id),
+                                None => unsettled.push((root.clone(), vec![id])),
                             }
-                            NEVER_SYNCED
+                            AWAITING_HISTORY
                         }
                         (None, None) => unclassified(&change.src, &change.dest),
                     };
@@ -283,14 +304,42 @@ pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drif
             });
         }
     }
-    for (root, waiting) in &unsynced {
-        let pairs: Vec<(&str, &str)> = waiting
+    sort(&mut rows);
+
+    let repos = repos_of(config, fetch, &mut found);
+    Ok(Drift {
+        rows,
+        mappings,
+        repos,
+        unsettled,
+    })
+}
+
+/// Classifies the rows a [`read`] left to the mirror's history, one walk of
+/// it per repository at most.
+pub fn settle(drift: &mut Drift, history: &mut History) {
+    for (root, waiting) in std::mem::take(&mut drift.unsettled) {
+        let at: Vec<usize> = waiting
             .iter()
-            .map(|&at| (rows[at].remote.as_str(), rows[at].local.as_str()))
+            .filter_map(|(mapping, rel)| {
+                drift
+                    .rows
+                    .iter()
+                    .position(|row| row.id() == (*mapping, rel.as_str()))
+            })
             .collect();
-        let held = repo::held_before(root, &pairs);
-        for (&at, held) in waiting.iter().zip(held) {
-            let row = &mut rows[at];
+        let pairs: Vec<(&str, &str)> = at
+            .iter()
+            .map(|&at| {
+                (
+                    drift.rows[at].remote.as_str(),
+                    drift.rows[at].local.as_str(),
+                )
+            })
+            .collect();
+        let held = history.held_before(&root, &pairs);
+        for (at, held) in at.into_iter().zip(held) {
+            let row = &mut drift.rows[at];
             (row.lean, row.reason) = if held {
                 (Lean::Pull, "this machine holds an earlier commit of it")
             } else {
@@ -298,14 +347,11 @@ pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drif
             };
         }
     }
-    rows.sort_by(|a, b| (a.lean, &a.display).cmp(&(b.lean, &b.display)));
+    sort(&mut drift.rows);
+}
 
-    let repos = repos_of(config, fetch, &mut found);
-    Ok(Drift {
-        rows,
-        mappings,
-        repos,
-    })
+fn sort(rows: &mut [DriftRow]) {
+    rows.sort_by(|a, b| (a.lean, &a.display).cmp(&(b.lean, &b.display)));
 }
 
 /// A mirror rooted at its repository holds git's own files, which are the
@@ -314,7 +360,11 @@ fn in_git_dir(rel: &str) -> bool {
     rel == ".git" || rel.starts_with(".git/")
 }
 
-const NEVER_SYNCED: (Lean, &str) = (Lean::Unknown, "never synced here");
+/// A row waiting for the mirror's history to say which way it leans.
+const AWAITING_HISTORY: (Lean, &str) = (
+    Lean::Unknown,
+    "never synced here; reading the mirror's history",
+);
 
 /// The lean against the content last synced, `None` with no record of it.
 fn classify(state: &SyncState, local: &str, remote: &str) -> Option<(Lean, &'static str)> {
@@ -510,8 +560,90 @@ mod tests {
             found.rows[0].reason,
             "this machine holds an earlier commit of it"
         );
+        assert!(found.unsettled.is_empty());
         assert_eq!(found.repos.len(), 1);
         assert_eq!(found.repos[0].branch, "main");
+
+        let mut read = read(&world.config(), &SyncState::default(), false).unwrap();
+        assert_eq!(
+            (read.rows[0].lean, read.rows[0].reason),
+            (
+                Lean::Unknown,
+                "never synced here; reading the mirror's history"
+            ),
+            "a read lists the row before the history answers it"
+        );
+        assert_eq!(
+            read.unsettled,
+            [(world.at("mirror"), vec![(0, "f".to_string())])]
+        );
+        settle(&mut read, &mut History::default());
+        assert_eq!(read.rows, found.rows);
+        assert!(read.unsettled.is_empty());
+    }
+
+    #[test]
+    fn two_mappings_of_one_machine_folder_each_classify_against_their_own_mirror() {
+        let world = World::new();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(world.at("mirror"))
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        world.write("mirror/a/f", "v1\n");
+        world.write("mirror/b/f", "other\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "v1"]);
+        world.write("mirror/a/f", "v2\n");
+        git(&["commit", "-q", "-am", "v2"]);
+        world.write("local/f", "v1\n");
+        world.write(
+            "dotsync.toml",
+            "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror/a\"\n\
+             [[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror/b\"\n",
+        );
+        let env = Env::fixed([
+            ("HOME", world.at("home")),
+            ("ROOT", world.root.clone()),
+            ("XDG_STATE_HOME", world.at("state")),
+        ]);
+        let config = Config::load(&world.at("dotsync.toml"), Direction::Push, &env).unwrap();
+
+        let found = drift(&config, &SyncState::default(), false).unwrap();
+
+        let leans: Vec<(&str, Lean, &str)> = found
+            .rows
+            .iter()
+            .map(|row| (row.remote_display.as_str(), row.lean, row.reason))
+            .collect();
+        assert_eq!(
+            leans[0],
+            (
+                "$ROOT/mirror/a/f",
+                Lean::Pull,
+                "this machine holds an earlier commit of it"
+            )
+        );
+        assert_eq!(leans[1].0, "$ROOT/mirror/b/f");
+        assert!(
+            leans[1].2.starts_with("never synced here"),
+            "{:?}",
+            leans[1]
+        );
+        assert_ne!(leans[1].2, AWAITING_HISTORY.1, "every row is settled");
     }
 
     #[test]

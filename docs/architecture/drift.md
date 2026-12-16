@@ -1,6 +1,6 @@
 # Drift
 
-*How dotsync works out where a machine and its mirror disagree, and which way each difference leans.* Complementary to [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md), which records why differences are classified against the last-synced content and never guessed; this records how the read behaves, so the mental model can be rebuilt without reading all the code.
+*How dotsync works out where a machine and its mirror disagree, and which way each difference leans.* Complementary to [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md), which records why differences are classified against the last-synced content and never guessed, and [ADR 0013](decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md), which records why the rows only the history classifies are listed first and its answers remembered; this records how the read behaves, so the mental model can be rebuilt without reading all the code.
 
 ## The mental model
 
@@ -20,9 +20,10 @@ The lean comes from a third value neither side holds: **the content both sides l
   for each file that differs:
         base recorded? --yes--> hash both sides against it --> pull | push | conflict
               |
-              no --> the machine's copy is an earlier commit of the mirror's file? --> pull
-              |
-              no --> differs, with the newer side named as a hint
+              no --> waits on the mirror's history (read ends here; settle goes on)
+                       the machine's copy is an earlier commit of the mirror's file? --> pull
+                       |
+                       no --> differs, with the newer side named as a hint
         |
         v
   rows sorted: conflicts first, then push, pull, unclassified
@@ -32,11 +33,13 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 **The record** is one JSON file under the state directory, keyed by the machine-side path: the SHA-256 both sides held, the mirror-side path and when. It is written when a row is applied, when a whole applied mapping leaves a file equal on both sides, and when `watch` copies a file. A preview never writes it, and a record that cannot be read is an empty one.
 
-**The git fallback** hashes the machine's copy the way git does and asks the mirror's repository whether a commit ever held that blob at the mirror's path. It runs only for a differing file with no recorded base, and a repository answers all such files at once: one `git hash-object --stdin-paths` for the machine copies and one `git log --raw` limited to their paths, which lists every blob each path held. A walk of the history costs a fraction of a second in a mirror of a few thousand commits, so it is never repeated per file. Each repository a mapping lives in is likewise found once per read, by the nearest directory holding a `.git` and one `git rev-parse --show-toplevel` for it. History simplification looks at all the paths together, so a version committed only on a side branch whose change a merge discarded can count as held, where a walk for that path alone would have pruned the branch.
+**The git fallback** hashes the machine's copy the way git does and asks the mirror's repository whether a commit ever held that blob at the mirror's path. It runs only for a differing file with no recorded base, and a repository answers all such files at once: one `git hash-object --stdin-paths` for the machine copies and one `git log --raw` limited to their paths, which lists every blob each path held. A walk of the history costs a fraction of a second in a mirror of a few thousand commits, so it is never repeated per file, and its answers are remembered: `history.json` beside the record keeps each answer by repository, `HEAD` and the machine copy's object id, and forgets a repository's answers when its `HEAD` moves. A read whose answers are all remembered runs no `git log`; `DOTSYNC_NO_CACHE` keeps nothing. Each repository a mapping lives in is likewise found once per read, by the nearest directory holding a `.git` and one `git rev-parse --show-toplevel` for it. History simplification looks at all the paths together, so a version committed only on a side branch whose change a merge discarded can count as held, where a walk for that path alone would have pruned the branch.
 
 **A file only one side holds** leans toward the side that lacks it, unless a base is recorded for it: then it was synced and one side has since lost it, and the row is unclassified, since sending it back and deleting its twin are both defensible.
 
 **The mirror's repository** is read through the git CLI and never changed. A mirror behind its upstream, with uncommitted files, or ahead of its upstream each become one caveat line. "Behind" is as of the last fetch unless a fetch was asked for.
+
+**The read runs in two stages.** `drift::read` walks the sides and classifies every row the record can, listing the rows that wait on the history in `Drift::unsettled` with the reason *reading the mirror's history*; `drift::settle` answers them through `History` and sorts again. The verbs do both before printing; the cockpit draws the first and lands the second when it arrives.
 
 **The same read has two faces.** At a terminal `dotsync status` opens on it; `dotsync drift` prints one field-ordered line a file and one a repository, or one JSON object, and exits 0 when the two sides agree, 3 when every difference leans, and 4 when one needs a person.
 
@@ -47,9 +50,10 @@ The lean comes from a third value neither side holds: **the content both sides l
 - **A mapping is invalid** → it is skipped here as everywhere; the Mappings view says why.
 - **A mirror rooted at its repository** → git's own directory is never listed as drift.
 - **The remote cannot be reached on a fetch** → the read carries on with what the last fetch knew.
+- **`history.json` is missing, unreadable or cannot be written** → the history is walked as if nothing were remembered; the answers are the same.
 
 ## See also
 
-- [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md), the decision behind this mechanism
+- [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md) and [ADR 0013](decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md), the decisions behind this mechanism
 - [The TUI cockpit](tui-cockpit.md), which draws the Drift view and applies its rows
 - [Switching machines](../../README.md#switching-machines), the user-facing guide

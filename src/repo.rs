@@ -1,5 +1,5 @@
 //! The mirror as a git repository: which branch it is on, how far it is from
-//! its upstream, and whether a file's content is one the mirror once held.
+//! its upstream, and the objects its history holds.
 //! Switching machines goes wrong here first: a mirror that was never pulled
 //! makes a `dotsync pull` install stale files, and a `dotsync push` bury what
 //! the other machine pushed. Everything is read through the git CLI; a mirror
@@ -163,48 +163,15 @@ pub fn status(root: &str) -> Option<RepoStatus> {
     })
 }
 
-/// For each `(tracked, file)`, whether the content of `file` is a version the
-/// repository once committed at `tracked`. A machine copy that is one is
-/// behind the mirror, never ahead of it.
-///
-/// One history walk answers every pair: a walk per file costs a third of a
-/// second in a mirror of a few thousand commits.
-pub fn held_before(root: &str, pairs: &[(&str, &str)]) -> Vec<bool> {
-    let prefix = format!("{root}/");
-    let asked: Vec<(usize, &str, &str)> = pairs
-        .iter()
-        .enumerate()
-        .filter_map(|(at, (tracked, file))| {
-            tracked
-                .strip_prefix(&prefix)
-                .map(|relative| (at, relative, *file))
-        })
-        .collect();
-    let mut held = vec![false; pairs.len()];
-    if asked.is_empty() {
-        return held;
-    }
-    let blobs = hash_objects(
-        root,
-        &asked.iter().map(|(_, _, file)| *file).collect::<Vec<_>>(),
-    );
-    let history = blobs_held(
-        root,
-        &asked.iter().map(|(_, rel, _)| *rel).collect::<Vec<_>>(),
-    );
-    for ((at, relative, _), blob) in asked.iter().zip(blobs) {
-        held[*at] = blob.is_some_and(|blob| {
-            history
-                .get(*relative)
-                .is_some_and(|blobs| blobs.contains(&blob))
-        });
-    }
-    held
+/// The commit `HEAD` names, `None` outside a repository or before its first
+/// commit.
+pub fn head(root: &str) -> Option<String> {
+    git(root, &["rev-parse", "--verify", "-q", "HEAD"])
 }
 
 /// The object id git would give each file's content, `None` for a file it
 /// could not read.
-fn hash_objects(root: &str, files: &[&str]) -> Vec<Option<String>> {
+pub fn blobs_of(root: &str, files: &[&str]) -> Vec<Option<String>> {
     let one_by_one = || {
         files
             .iter()
@@ -225,7 +192,11 @@ fn hash_objects(root: &str, files: &[&str]) -> Vec<Option<String>> {
 }
 
 /// Every object each path held in a commit reachable from `HEAD`.
-fn blobs_held(root: &str, relatives: &[&str]) -> HashMap<String, HashSet<String>> {
+///
+/// History simplification looks at all the paths together, so a version
+/// committed only on a side branch whose change a merge discarded can count
+/// as held.
+pub fn blobs_held(root: &str, relatives: &[&str]) -> HashMap<String, HashSet<String>> {
     let mut args = vec![
         "--literal-pathspecs",
         "log",
@@ -261,10 +232,10 @@ fn blobs_held(root: &str, relatives: &[&str]) -> HashMap<String, HashSet<String>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn run(dir: &str, args: &[&str]) {
+    pub(crate) fn run(dir: &str, args: &[&str]) {
         let status = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -282,7 +253,7 @@ mod tests {
         assert!(status.status.success(), "{args:?}: {status:?}");
     }
 
-    fn repository() -> (tempfile::TempDir, String) {
+    pub(crate) fn repository() -> (tempfile::TempDir, String) {
         let dir = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(dir.path())
             .unwrap()
@@ -337,69 +308,6 @@ mod tests {
         assert_eq!((status.ahead, status.behind), (1, 1));
         assert_eq!(status.upstream.as_deref(), Some("origin/main"));
         assert!(status.fetched.is_some());
-    }
-
-    #[test]
-    fn content_the_mirror_once_committed_is_recognised_and_new_content_is_not() {
-        let (_dir, root) = repository();
-        fs::write(format!("{root}/f"), "old\n").unwrap();
-        run(&root, &["add", "."]);
-        run(&root, &["commit", "-q", "-m", "old"]);
-        fs::write(format!("{root}/f"), "new\n").unwrap();
-        run(&root, &["commit", "-q", "-am", "new"]);
-
-        let outside = tempfile::tempdir().unwrap();
-        let stale = outside.path().join("stale");
-        let edited = outside.path().join("edited");
-        fs::write(&stale, "old\n").unwrap();
-        fs::write(&edited, "mine\n").unwrap();
-
-        let tracked = format!("{root}/f");
-        assert_eq!(
-            held_before(
-                &root,
-                &[
-                    (&tracked, stale.to_str().unwrap()),
-                    (&tracked, edited.to_str().unwrap()),
-                ]
-            ),
-            [true, false]
-        );
-    }
-
-    #[test]
-    fn content_is_held_only_by_the_path_that_committed_it() {
-        let (_dir, root) = repository();
-        fs::write(format!("{root}/f"), "old\n").unwrap();
-        fs::write(format!("{root}/g"), "other\n").unwrap();
-        run(&root, &["add", "."]);
-        run(&root, &["commit", "-q", "-m", "old"]);
-        fs::write(format!("{root}/f"), "new\n").unwrap();
-        run(&root, &["commit", "-q", "-am", "new"]);
-
-        let outside = tempfile::tempdir().unwrap();
-        let stale = outside.path().join("stale");
-        fs::write(&stale, "old\n").unwrap();
-        let stale = stale.to_str().unwrap();
-        let missing = outside.path().join("missing");
-
-        let (f, g, elsewhere) = (
-            format!("{root}/f"),
-            format!("{root}/g"),
-            "/not/in/the/repository/f".to_string(),
-        );
-        assert_eq!(
-            held_before(
-                &root,
-                &[
-                    (&f, stale),
-                    (&g, stale),
-                    (&elsewhere, stale),
-                    (&f, missing.to_str().unwrap()),
-                ]
-            ),
-            [true, false, false, false]
-        );
     }
 
     #[test]

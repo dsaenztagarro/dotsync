@@ -14,6 +14,7 @@ use crate::config::{Config, Direction, self_references};
 use crate::drift::{self, Drift, DriftRow};
 use crate::engine::{Change, Kind};
 use crate::error::Result;
+use crate::history::History;
 use crate::mapping::Mapping;
 use crate::paths::{self, VarOrigin};
 use crate::plan::{self, Filter, Plan, Report, Row};
@@ -216,6 +217,12 @@ impl Session {
         }
     }
 
+    /// Classifies the rows of a snapshot's drift that waited on the mirror's
+    /// history.
+    pub fn settle(&self, drift: &mut Drift) {
+        drift::settle(drift, &mut History::of(&self.config));
+    }
+
     pub fn snapshot(&self, fetch: bool) -> Result<Snapshot> {
         let config = &self.config;
         let mappings = config.mappings();
@@ -224,7 +231,7 @@ impl Session {
 
         let (plan, changes, found, repos) = if self.compares_both_ways() {
             let state = SyncState::load(&config.state_path());
-            let found = drift::drift(config, &state, fetch)?;
+            let found = drift::read(config, &state, fetch)?;
             caveats.extend(found.repo_caveats());
             let repos = found.repos.clone();
             (

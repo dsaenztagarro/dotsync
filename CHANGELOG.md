@@ -10,6 +10,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Changed
 
+- **`dotsync status` lists the drift before the mirror's history answers.** The rows that only the history can classify, files both sides hold with no record of a sync, say they are reading it and take their lean when it arrives; the cursor stays on its file. The answers are remembered in `history.json` under the state directory for the mirror commit they were asked at, so a second read at the same commit runs no history walk. `DOTSYNC_NO_CACHE` now turns that memory off ([ADR 0013](docs/architecture/decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md)).
+
 - **Moving the cursor never moves the list.** The detail panel's size no longer follows the selected file's diff: below the list, the list keeps its rows up to half the terminal and the panel takes the rest; beside it, the panel keeps one width. A long diff still shows whole hunks and counts the rest ([ADR 0012](docs/architecture/decisions/0012-the-cursor-never-moves-the-list.md)).
 
 ## [0.7.0] - 2026-12-16

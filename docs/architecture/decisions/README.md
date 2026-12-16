@@ -40,3 +40,4 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0010](0010-check-each-views-composition-against-its-page-state.md) | Check each view's composition against its page state | Accepted |
 | [0011](0011-the-cockpit-reads-off-the-terminal-loop.md) | The cockpit reads off the terminal loop | Accepted |
 | [0012](0012-the-cursor-never-moves-the-list.md) | The cursor never moves the list | Accepted |
+| [0013](0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md) | The drift read lists rows before the history answers, and remembers its answers | Accepted |
