@@ -295,16 +295,16 @@ impl App {
         };
         let shown = std::mem::replace(&mut self.tab, drift_tab);
         let on = match self.selected() {
-            Selected::Drift(row) => Some(row.local.clone()),
+            Selected::Drift(row) => Some((row.mapping, row.rel.clone())),
             _ => None,
         };
         self.snapshot.drift = Some(drift);
-        if let Some(local) = on {
+        if let Some((mapping, rel)) = on {
             let rows = &self.snapshot.drift.as_ref().expect("just set").rows;
             if let Some(at) = self
                 .visible()
                 .iter()
-                .position(|&at| rows[at].local == local)
+                .position(|&at| rows[at].id() == (mapping, rel.as_str()))
             {
                 self.cursors[Tab::Drift.slot()] = at;
             }

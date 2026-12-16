@@ -68,6 +68,13 @@ pub struct DriftRow {
 }
 
 impl DriftRow {
+    /// What tells this row from every other in a read: its mapping and its
+    /// path inside it. A machine path alone does not, since two mappings can
+    /// share a machine folder.
+    pub fn id(&self) -> (usize, &str) {
+        (self.mapping, &self.rel)
+    }
+
     /// Whether this row can be sent in `direction`: a file one side lacks
     /// can only travel from the side that has it.
     pub fn can(&self, direction: Direction) -> bool {
@@ -108,9 +115,9 @@ pub struct Drift {
     pub mappings: Vec<Mapping>,
     /// Each git repository a mirror path lives in.
     pub repos: Vec<RepoStatus>,
-    /// The rows only the mirror's history can classify, by the machine-side
-    /// path, under the repository that holds them; [`settle`] answers them.
-    pub unsettled: Vec<(String, Vec<String>)>,
+    /// The rows only the mirror's history can classify, by [`DriftRow::id`],
+    /// under the repository that holds them; [`settle`] answers them.
+    pub unsettled: Vec<(String, Vec<(usize, String)>)>,
 }
 
 impl Drift {
@@ -224,7 +231,7 @@ pub fn read(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift
     let mappings = config.sync_mappings(Direction::Push);
     let mut rows = Vec::new();
     let mut found = Roots::default();
-    let mut unsettled: Vec<(String, Vec<String>)> = Vec::new();
+    let mut unsettled: Vec<(String, Vec<(usize, String)>)> = Vec::new();
 
     for (at, mapping) in mappings.iter().enumerate() {
         if !mapping.valid() {
@@ -241,10 +248,10 @@ pub fn read(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift
                     let (lean, reason) = match (classify(state, &change.src, &change.dest), &root) {
                         (Some(classified), _) => classified,
                         (None, Some(root)) => {
-                            let local = change.src.clone();
+                            let id = (at, change.rel.clone());
                             match unsettled.iter_mut().find(|(known, _)| known == root) {
-                                Some((_, waiting)) => waiting.push(local),
-                                None => unsettled.push((root.clone(), vec![local])),
+                                Some((_, waiting)) => waiting.push(id),
+                                None => unsettled.push((root.clone(), vec![id])),
                             }
                             AWAITING_HISTORY
                         }
@@ -314,7 +321,12 @@ pub fn settle(drift: &mut Drift, history: &mut History) {
     for (root, waiting) in std::mem::take(&mut drift.unsettled) {
         let at: Vec<usize> = waiting
             .iter()
-            .filter_map(|local| drift.rows.iter().position(|row| &row.local == local))
+            .filter_map(|(mapping, rel)| {
+                drift
+                    .rows
+                    .iter()
+                    .position(|row| row.id() == (*mapping, rel.as_str()))
+            })
             .collect();
         let pairs: Vec<(&str, &str)> = at
             .iter()
@@ -563,11 +575,75 @@ mod tests {
         );
         assert_eq!(
             read.unsettled,
-            [(world.at("mirror"), vec![world.at("local/f")])]
+            [(world.at("mirror"), vec![(0, "f".to_string())])]
         );
         settle(&mut read, &mut History::default());
         assert_eq!(read.rows, found.rows);
         assert!(read.unsettled.is_empty());
+    }
+
+    #[test]
+    fn two_mappings_of_one_machine_folder_each_classify_against_their_own_mirror() {
+        let world = World::new();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(world.at("mirror"))
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        world.write("mirror/a/f", "v1\n");
+        world.write("mirror/b/f", "other\n");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "v1"]);
+        world.write("mirror/a/f", "v2\n");
+        git(&["commit", "-q", "-am", "v2"]);
+        world.write("local/f", "v1\n");
+        world.write(
+            "dotsync.toml",
+            "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror/a\"\n\
+             [[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror/b\"\n",
+        );
+        let env = Env::fixed([
+            ("HOME", world.at("home")),
+            ("ROOT", world.root.clone()),
+            ("XDG_STATE_HOME", world.at("state")),
+        ]);
+        let config = Config::load(&world.at("dotsync.toml"), Direction::Push, &env).unwrap();
+
+        let found = drift(&config, &SyncState::default(), false).unwrap();
+
+        let leans: Vec<(&str, Lean, &str)> = found
+            .rows
+            .iter()
+            .map(|row| (row.remote_display.as_str(), row.lean, row.reason))
+            .collect();
+        assert_eq!(
+            leans[0],
+            (
+                "$ROOT/mirror/a/f",
+                Lean::Pull,
+                "this machine holds an earlier commit of it"
+            )
+        );
+        assert_eq!(leans[1].0, "$ROOT/mirror/b/f");
+        assert!(
+            leans[1].2.starts_with("never synced here"),
+            "{:?}",
+            leans[1]
+        );
+        assert_ne!(leans[1].2, AWAITING_HISTORY.1, "every row is settled");
     }
 
     #[test]
