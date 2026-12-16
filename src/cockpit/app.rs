@@ -312,12 +312,16 @@ impl App {
         self.tab = shown;
     }
 
-    /// Whether rows of the drift still wait on the mirror's history.
+    /// Whether rows of the drift on screen still wait on the mirror's
+    /// history. Behind a failed read they are not on screen, and the next
+    /// read that lands replaces them.
     pub fn settling(&self) -> bool {
-        self.snapshot
-            .drift
-            .as_ref()
-            .is_some_and(|drift| !drift.unsettled.is_empty())
+        self.failure.is_none()
+            && self
+                .snapshot
+                .drift
+                .as_ref()
+                .is_some_and(|drift| !drift.unsettled.is_empty())
     }
 
     pub fn config_lines(&self) -> Vec<ConfigLine> {
@@ -1269,6 +1273,21 @@ pub(crate) mod tests {
         assert!(row.local.ends_with("/b"), "{}", row.local);
         assert_eq!(app.cursor(), 0);
         assert!(app.ticked.iter().any(|path| path.ends_with("/a")));
+    }
+
+    #[test]
+    fn rows_waiting_on_the_history_stop_keeping_the_loop_busy_once_a_read_fails() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("status");
+        let drift = app.snapshot.drift.as_mut().unwrap();
+        drift.unsettled = vec![(world.at("mirror"), vec![(0, "a".to_string())])];
+        assert!(app.settling());
+        app.fail("mirror: Permission denied");
+        assert!(
+            !app.settling(),
+            "the failure, not the waiting rows, is on screen"
+        );
     }
 
     #[test]
