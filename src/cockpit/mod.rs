@@ -5,6 +5,7 @@
 //! the same data.
 
 pub mod app;
+pub mod reader;
 pub mod term;
 pub mod view;
 pub mod watch;
@@ -16,6 +17,7 @@ use crate::error::Result;
 use crate::mapping::Mapping;
 use crate::paths::{self, VarOrigin};
 use crate::plan::{self, Filter, Plan, Report, Row};
+use crate::repo::RepoStatus;
 use crate::run::{self, Options};
 use crate::state::SyncState;
 use crate::ui::Palette;
@@ -194,20 +196,42 @@ impl Session {
         self.command == "status"
     }
 
+    /// What the cockpit holds before its first read lands: the configuration
+    /// as written, no rows, and nothing read from either side.
+    pub fn pending(&self) -> Snapshot {
+        let config = &self.config;
+        let mappings = config.mappings();
+        let plan = Plan::undiffed(mappings.clone(), self.direction);
+        Snapshot {
+            command: self.command.clone(),
+            direction: self.direction,
+            config_path: paths::tilde(config.effective_path(), config.env()),
+            sections: self.sections(&mappings, &plan, &[]),
+            mappings: mappings.iter().map(MappingView::of).collect(),
+            changes: (!self.compares_both_ways()).then(Vec::new),
+            drift: self.compares_both_ways().then(Drift::default),
+            caveats: Vec::new(),
+            home: config.env().home(),
+            plan,
+        }
+    }
+
     pub fn snapshot(&self, fetch: bool) -> Result<Snapshot> {
         let config = &self.config;
         let mappings = config.mappings();
         let mut views: Vec<MappingView> = mappings.iter().map(MappingView::of).collect();
         let mut caveats = Vec::new();
 
-        let (plan, changes, found) = if self.compares_both_ways() {
+        let (plan, changes, found, repos) = if self.compares_both_ways() {
             let state = SyncState::load(&config.state_path());
             let found = drift::drift(config, &state, fetch)?;
             caveats.extend(found.repo_caveats());
+            let repos = found.repos.clone();
             (
                 Plan::undiffed(mappings.clone(), self.direction),
                 None,
                 Some(found),
+                repos,
             )
         } else {
             let plan = Plan::compute(
@@ -230,7 +254,7 @@ impl Session {
                 }
             }
             let rows = plan.rows();
-            (plan, Some(rows), None)
+            (plan, Some(rows), None, repos)
         };
 
         for reference in self_references(&mappings, config.provenance()) {
@@ -245,7 +269,7 @@ impl Session {
             command: self.command.clone(),
             direction: self.direction,
             config_path: paths::tilde(config.effective_path(), config.env()),
-            sections: self.sections(&mappings, &plan, found.as_ref()),
+            sections: self.sections(&mappings, &plan, &repos),
             mappings: views,
             changes,
             drift: found,
@@ -255,7 +279,7 @@ impl Session {
         })
     }
 
-    fn sections(&self, mappings: &[Mapping], plan: &Plan, found: Option<&Drift>) -> Vec<Section> {
+    fn sections(&self, mappings: &[Mapping], plan: &Plan, repos: &[RepoStatus]) -> Vec<Section> {
         let config = &self.config;
         let env = config.env();
         let word = |on: bool| if on { "yes" } else { "no" }.to_string();
@@ -302,10 +326,6 @@ impl Session {
                 rows: environment,
             },
         ];
-        let repos = match found {
-            Some(found) => found.repos.clone(),
-            None => drift::mirror_repos(config, false),
-        };
         if !repos.is_empty() {
             sections.push(Section {
                 heading: "MIRROR",

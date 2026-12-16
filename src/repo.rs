@@ -5,8 +5,11 @@
 //! the other machine pushed. Everything is read through the git CLI; a mirror
 //! that is no repository, or a machine without git, reads as nothing.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::process::Command;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use crate::paths;
@@ -33,15 +36,19 @@ impl RepoStatus {
     }
 }
 
-fn git(dir: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+fn command(dir: &str, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
         .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .output()
-        .ok()?;
+        .env_remove("GIT_WORK_TREE");
+    command
+}
+
+fn git(dir: &str, args: &[&str]) -> Option<String> {
+    let output = command(dir, args).output().ok()?;
     output.status.success().then(|| {
         String::from_utf8_lossy(&output.stdout)
             .trim_end()
@@ -49,17 +56,63 @@ fn git(dir: &str, args: &[&str]) -> Option<String> {
     })
 }
 
+fn git_fed(dir: &str, args: &[&str], input: &str) -> Option<String> {
+    let mut child = command(dir, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let fed = child.stdin.take()?.write_all(input.as_bytes()).is_ok();
+    let output = child.wait_with_output().ok()?;
+    (fed && output.status.success()).then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// The repository holding `path`, when there is one.
 pub fn root_of(path: &str) -> Option<String> {
-    let mut dir = path.to_string();
-    while !crate::fsutil::is_dir(&dir) {
-        let parent = paths::dir_name(&dir);
-        if parent == dir {
-            return None;
+    Roots::default().of(path)
+}
+
+/// The repositories a read has found, so each is asked of git once however
+/// many paths live in it.
+#[derive(Debug, Default)]
+pub struct Roots {
+    by_holder: HashMap<String, Option<String>>,
+}
+
+impl Roots {
+    pub fn of(&mut self, path: &str) -> Option<String> {
+        let mut dir = path.to_string();
+        while !crate::fsutil::is_dir(&dir) {
+            let parent = paths::dir_name(&dir);
+            if parent == dir {
+                return None;
+            }
+            dir = parent;
         }
-        dir = parent;
+        let ask =
+            |dir: &str| git(dir, &["rev-parse", "--show-toplevel"]).filter(|root| !root.is_empty());
+        // Inside a git directory there is no work tree to name, and the
+        // nearest `.git` above would answer for the wrong place.
+        if dir.split('/').any(|part| part == ".git") {
+            return ask(&dir);
+        }
+        let holder = nearest_holding_git(&dir)?;
+        self.by_holder
+            .entry(holder)
+            .or_insert_with_key(|holder| ask(holder))
+            .clone()
     }
-    git(&dir, &["rev-parse", "--show-toplevel"]).filter(|root| !root.is_empty())
+}
+
+/// The nearest of `dir` and its ancestors holding a `.git`, the directory
+/// git's own discovery stops at.
+fn nearest_holding_git(dir: &str) -> Option<String> {
+    Path::new(dir)
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .and_then(|dir| dir.to_str())
+        .map(str::to_string)
 }
 
 /// Asks the remote what it has, so `behind` is true as of now.
@@ -110,28 +163,101 @@ pub fn status(root: &str) -> Option<RepoStatus> {
     })
 }
 
-/// Whether the content of `file` is a version the repository once committed
-/// at `tracked`. A machine copy that is one is behind the mirror, never
-/// ahead of it.
-pub fn held_before(root: &str, tracked: &str, file: &str) -> bool {
-    let Some(blob) = git(root, &["hash-object", file]) else {
-        return false;
-    };
-    let Some(relative) = tracked.strip_prefix(&format!("{root}/")) else {
-        return false;
-    };
-    git(
+/// For each `(tracked, file)`, whether the content of `file` is a version the
+/// repository once committed at `tracked`. A machine copy that is one is
+/// behind the mirror, never ahead of it.
+///
+/// One history walk answers every pair: a walk per file costs a third of a
+/// second in a mirror of a few thousand commits.
+pub fn held_before(root: &str, pairs: &[(&str, &str)]) -> Vec<bool> {
+    let prefix = format!("{root}/");
+    let asked: Vec<(usize, &str, &str)> = pairs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (tracked, file))| {
+            tracked
+                .strip_prefix(&prefix)
+                .map(|relative| (at, relative, *file))
+        })
+        .collect();
+    let mut held = vec![false; pairs.len()];
+    if asked.is_empty() {
+        return held;
+    }
+    let blobs = hash_objects(
         root,
-        &[
-            "log",
-            "-1",
-            "--format=%H",
-            &format!("--find-object={blob}"),
-            "--",
-            relative,
-        ],
-    )
-    .is_some_and(|commit| !commit.is_empty())
+        &asked.iter().map(|(_, _, file)| *file).collect::<Vec<_>>(),
+    );
+    let history = blobs_held(
+        root,
+        &asked.iter().map(|(_, rel, _)| *rel).collect::<Vec<_>>(),
+    );
+    for ((at, relative, _), blob) in asked.iter().zip(blobs) {
+        held[*at] = blob.is_some_and(|blob| {
+            history
+                .get(*relative)
+                .is_some_and(|blobs| blobs.contains(&blob))
+        });
+    }
+    held
+}
+
+/// The object id git would give each file's content, `None` for a file it
+/// could not read.
+fn hash_objects(root: &str, files: &[&str]) -> Vec<Option<String>> {
+    let one_by_one = || {
+        files
+            .iter()
+            .map(|file| git(root, &["hash-object", file]))
+            .collect()
+    };
+    if files.iter().any(|file| file.contains('\n')) {
+        return one_by_one();
+    }
+    let input: String = files.iter().map(|file| format!("{file}\n")).collect();
+    match git_fed(root, &["hash-object", "--stdin-paths"], &input) {
+        Some(out) if out.lines().count() == files.len() => {
+            out.lines().map(|id| Some(id.to_string())).collect()
+        }
+        // One unreadable file fails the whole batch.
+        _ => one_by_one(),
+    }
+}
+
+/// Every object each path held in a commit reachable from `HEAD`.
+fn blobs_held(root: &str, relatives: &[&str]) -> HashMap<String, HashSet<String>> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "log",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+        "--format=",
+        "--",
+    ];
+    args.extend_from_slice(relatives);
+    let mut held: HashMap<String, HashSet<String>> = HashMap::new();
+    let Some(out) = git(root, &args) else {
+        return held;
+    };
+    // `:<mode> <mode> <old> <new> <status>` then the path, each NUL-ended.
+    let mut tokens = out.split('\0').map(|token| token.trim_start_matches('\n'));
+    while let Some(token) = tokens.next() {
+        let Some(meta) = token.strip_prefix(':') else {
+            continue;
+        };
+        let Some(path) = tokens.next() else {
+            break;
+        };
+        let ids = held.entry(path.to_string()).or_default();
+        for id in meta.split_whitespace().skip(2).take(2) {
+            if !id.bytes().all(|byte| byte == b'0') {
+                ids.insert(id.to_string());
+            }
+        }
+    }
+    held
 }
 
 #[cfg(test)]
@@ -228,15 +354,65 @@ mod tests {
         fs::write(&stale, "old\n").unwrap();
         fs::write(&edited, "mine\n").unwrap();
 
-        assert!(held_before(
-            &root,
-            &format!("{root}/f"),
-            stale.to_str().unwrap()
-        ));
-        assert!(!held_before(
-            &root,
-            &format!("{root}/f"),
-            edited.to_str().unwrap()
-        ));
+        let tracked = format!("{root}/f");
+        assert_eq!(
+            held_before(
+                &root,
+                &[
+                    (&tracked, stale.to_str().unwrap()),
+                    (&tracked, edited.to_str().unwrap()),
+                ]
+            ),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn content_is_held_only_by_the_path_that_committed_it() {
+        let (_dir, root) = repository();
+        fs::write(format!("{root}/f"), "old\n").unwrap();
+        fs::write(format!("{root}/g"), "other\n").unwrap();
+        run(&root, &["add", "."]);
+        run(&root, &["commit", "-q", "-m", "old"]);
+        fs::write(format!("{root}/f"), "new\n").unwrap();
+        run(&root, &["commit", "-q", "-am", "new"]);
+
+        let outside = tempfile::tempdir().unwrap();
+        let stale = outside.path().join("stale");
+        fs::write(&stale, "old\n").unwrap();
+        let stale = stale.to_str().unwrap();
+        let missing = outside.path().join("missing");
+
+        let (f, g, elsewhere) = (
+            format!("{root}/f"),
+            format!("{root}/g"),
+            "/not/in/the/repository/f".to_string(),
+        );
+        assert_eq!(
+            held_before(
+                &root,
+                &[
+                    (&f, stale),
+                    (&g, stale),
+                    (&elsewhere, stale),
+                    (&f, missing.to_str().unwrap()),
+                ]
+            ),
+            [true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn a_path_deep_in_a_repository_and_one_in_a_repository_nested_in_it_each_find_their_own() {
+        let (_dir, outer) = repository();
+        let inner = format!("{outer}/vendor/inner");
+        fs::create_dir_all(&inner).unwrap();
+        run(&inner, &["init", "-q", "-b", "main"]);
+        fs::create_dir_all(format!("{outer}/a/b")).unwrap();
+
+        let mut roots = Roots::default();
+        assert_eq!(roots.of(&format!("{outer}/a/b/file")), Some(outer.clone()));
+        assert_eq!(roots.of(&format!("{inner}/x/missing")), Some(inner.clone()));
+        assert_eq!(roots.of(&format!("{outer}/vendor/elsewhere")), Some(outer));
     }
 }

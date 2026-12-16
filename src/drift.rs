@@ -15,7 +15,7 @@ use crate::fsutil::modified;
 use crate::mapping::Mapping;
 use crate::paths;
 use crate::plan::Row;
-use crate::repo::{self, RepoStatus};
+use crate::repo::{self, RepoStatus, Roots};
 use crate::state::{SyncState, hash_file};
 
 /// Which way a difference should travel.
@@ -145,9 +145,13 @@ impl Drift {
 
 /// Each git repository a two-way mapping's mirror side lives in.
 pub fn mirror_repos(config: &Config, fetch: bool) -> Vec<RepoStatus> {
+    repos_of(config, fetch, &mut Roots::default())
+}
+
+fn repos_of(config: &Config, fetch: bool, found: &mut Roots) -> Vec<RepoStatus> {
     let mut roots: Vec<String> = Vec::new();
     for mapping in config.sync_mappings(Direction::Push) {
-        if let Some(root) = repo::root_of(mapping.dest())
+        if let Some(root) = found.of(mapping.dest())
             && !roots.contains(&root)
         {
             roots.push(root);
@@ -205,12 +209,15 @@ pub fn repo_caveats(repos: &[RepoStatus]) -> Vec<String> {
 pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift> {
     let mappings = config.sync_mappings(Direction::Push);
     let mut rows = Vec::new();
+    let mut found = Roots::default();
+    // Rows with no sync record, by the repository whose history classifies them.
+    let mut unsynced: Vec<(String, Vec<usize>)> = Vec::new();
 
     for (at, mapping) in mappings.iter().enumerate() {
         if !mapping.valid() {
             continue;
         }
-        let root = repo::root_of(mapping.dest());
+        let root = found.of(mapping.dest());
         let local_display = |rel: &str| paths::join(mapping.original_src(), rel);
         for change in engine::diff(mapping)?.changes {
             if change.directory || change.kind == Kind::Removed || in_git_dir(&change.rel) {
@@ -218,8 +225,17 @@ pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drif
             }
             let (lean, reason, presence) = match change.kind {
                 Kind::Modified => {
-                    let (lean, reason) =
-                        classify(state, root.as_deref(), &change.src, &change.dest);
+                    let (lean, reason) = match (classify(state, &change.src, &change.dest), &root) {
+                        (Some(classified), _) => classified,
+                        (None, Some(root)) => {
+                            match unsynced.iter_mut().find(|(known, _)| known == root) {
+                                Some((_, waiting)) => waiting.push(rows.len()),
+                                None => unsynced.push((root.clone(), vec![rows.len()])),
+                            }
+                            NEVER_SYNCED
+                        }
+                        (None, None) => unclassified(&change.src, &change.dest),
+                    };
                     (lean, reason, Presence::Both)
                 }
                 _ if state.base(&change.src).is_some() => (
@@ -267,9 +283,24 @@ pub fn drift(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drif
             });
         }
     }
+    for (root, waiting) in &unsynced {
+        let pairs: Vec<(&str, &str)> = waiting
+            .iter()
+            .map(|&at| (rows[at].remote.as_str(), rows[at].local.as_str()))
+            .collect();
+        let held = repo::held_before(root, &pairs);
+        for (&at, held) in waiting.iter().zip(held) {
+            let row = &mut rows[at];
+            (row.lean, row.reason) = if held {
+                (Lean::Pull, "this machine holds an earlier commit of it")
+            } else {
+                unclassified(&row.local, &row.remote)
+            };
+        }
+    }
     rows.sort_by(|a, b| (a.lean, &a.display).cmp(&(b.lean, &b.display)));
 
-    let repos = mirror_repos(config, fetch);
+    let repos = repos_of(config, fetch, &mut found);
     Ok(Drift {
         rows,
         mappings,
@@ -283,25 +314,23 @@ fn in_git_dir(rel: &str) -> bool {
     rel == ".git" || rel.starts_with(".git/")
 }
 
-fn classify(
-    state: &SyncState,
-    repo_root: Option<&str>,
-    local: &str,
-    remote: &str,
-) -> (Lean, &'static str) {
-    if let Some(base) = state.base(local) {
-        let unchanged = |path: &str| hash_file(path).is_ok_and(|hash| hash == base.hash);
-        return if unchanged(local) {
-            (Lean::Pull, "changed in the mirror since the last sync")
-        } else if unchanged(remote) {
-            (Lean::Push, "changed on this machine since the last sync")
-        } else {
-            (Lean::Conflict, "changed on both sides since the last sync")
-        };
-    }
-    if repo_root.is_some_and(|root| repo::held_before(root, remote, local)) {
-        return (Lean::Pull, "this machine holds an earlier commit of it");
-    }
+const NEVER_SYNCED: (Lean, &str) = (Lean::Unknown, "never synced here");
+
+/// The lean against the content last synced, `None` with no record of it.
+fn classify(state: &SyncState, local: &str, remote: &str) -> Option<(Lean, &'static str)> {
+    let base = state.base(local)?;
+    let unchanged = |path: &str| hash_file(path).is_ok_and(|hash| hash == base.hash);
+    Some(if unchanged(local) {
+        (Lean::Pull, "changed in the mirror since the last sync")
+    } else if unchanged(remote) {
+        (Lean::Push, "changed on this machine since the last sync")
+    } else {
+        (Lean::Conflict, "changed on both sides since the last sync")
+    })
+}
+
+/// A difference nothing classifies, said with which side was written last.
+fn unclassified(local: &str, remote: &str) -> (Lean, &'static str) {
     match (modified(local), modified(remote)) {
         (Some(l), Some(r)) if l > r => {
             (Lean::Unknown, "never synced here; this machine's is newer")
@@ -483,6 +512,66 @@ mod tests {
         );
         assert_eq!(found.repos.len(), 1);
         assert_eq!(found.repos[0].branch, "main");
+    }
+
+    #[test]
+    fn two_mappings_in_two_repositories_each_classify_against_their_own_history() {
+        let world = World::new();
+        let git = |repo: &str, args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(world.at(repo))
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{args:?}");
+        };
+        for repo in ["mirror-a", "mirror-b"] {
+            fs::create_dir_all(world.at(repo)).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+            world.write(&format!("{repo}/sub/f"), "v1\n");
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "-q", "-m", "v1"]);
+            world.write(&format!("{repo}/sub/f"), "v2\n");
+            git(repo, &["commit", "-q", "-am", "v2"]);
+        }
+        world.write("local-a/f", "v1\n");
+        world.write("local-b/f", "mine\n");
+        world.write(
+            "dotsync.toml",
+            "[[sync.mappings]]\nlocal = \"$ROOT/local-a\"\nremote = \"$ROOT/mirror-a/sub\"\n\
+             [[sync.mappings]]\nlocal = \"$ROOT/local-b\"\nremote = \"$ROOT/mirror-b/sub\"\n",
+        );
+        let env = Env::fixed([
+            ("HOME", world.at("home")),
+            ("ROOT", world.root.clone()),
+            ("XDG_STATE_HOME", world.at("state")),
+        ]);
+        let config = Config::load(&world.at("dotsync.toml"), Direction::Push, &env).unwrap();
+
+        let found = drift(&config, &SyncState::default(), false).unwrap();
+
+        let leans: Vec<(&str, Lean)> = found
+            .rows
+            .iter()
+            .map(|row| (row.display.as_str(), row.lean))
+            .collect();
+        assert_eq!(
+            leans,
+            [
+                ("$ROOT/local-a/f", Lean::Pull),
+                ("$ROOT/local-b/f", Lean::Unknown)
+            ]
+        );
+        assert_eq!(found.repos.len(), 2);
     }
 
     #[test]

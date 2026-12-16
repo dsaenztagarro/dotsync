@@ -253,7 +253,9 @@ fn split(
 fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
     let snapshot = &app.snapshot;
     let mut parts: Vec<Span<'static>> = Vec::new();
-    if let Some(drift) = &snapshot.drift {
+    // Before the first read lands only the configuration's own facts are known.
+    if !app.landed {
+    } else if let Some(drift) = &snapshot.drift {
         for lean in [Lean::Push, Lean::Pull, Lean::Conflict, Lean::Unknown] {
             let count = drift.count(lean);
             if count > 0 {
@@ -304,7 +306,8 @@ fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
 fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
     let snapshot = &app.snapshot;
     let mut spans = Vec::new();
-    if let Some(drift) = &snapshot.drift {
+    if !app.landed {
+    } else if let Some(drift) = &snapshot.drift {
         for lean in [Lean::Push, Lean::Pull, Lean::Conflict, Lean::Unknown] {
             let count = drift.count(lean);
             if count > 0 {
@@ -329,7 +332,9 @@ fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
         );
     }
     if snapshot.invalid_count() > 0 {
-        spans.push(Span::styled(" · ", palette.muted()));
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", palette.muted()));
+        }
         spans.push(Span::styled(
             format!(
                 "{} {} invalid",
@@ -1115,7 +1120,7 @@ fn drift_owner<'a>(app: &'a App, row: &DriftRow) -> Option<&'a MappingView> {
 /// Everything known about the selected row: what it is, which mapping it
 /// belongs to, and for a file, what would change inside it. A path is cut in
 /// its middle to `max` cells. `full` adds the two files a row stands for.
-fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<'static>> {
+fn detail(app: &App, palette: &Palette, max: usize, full: bool) -> Vec<Line<'static>> {
     let plain = Style::default();
     let room = max.saturating_sub(LABEL);
     let path = |app: &App, path: &str| truncate_middle(&app.snapshot.short(path), room);
@@ -1273,18 +1278,27 @@ fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<
             .flat_map(|line| wrapped(line, max))
             .collect();
     }
-    if let Some((diff, _)) = app.diff()
-        && !diff.lines.is_empty()
-    {
-        lines.push(Line::raw(""));
-        for (at, line) in diff.lines.iter().enumerate() {
-            let mut spans = vec![Span::styled(
-                format!("{:<LABEL$}", if at == 0 { "diff" } else { "" }),
-                palette.muted(),
-            )];
-            spans.extend(diff_line(line, palette).spans);
-            lines.push(Line::from(spans));
+    match app.diff() {
+        Some((Some(diff), _)) if !diff.lines.is_empty() => {
+            lines.push(Line::raw(""));
+            for (at, line) in diff.lines.iter().enumerate() {
+                let mut spans = vec![Span::styled(
+                    format!("{:<LABEL$}", if at == 0 { "diff" } else { "" }),
+                    palette.muted(),
+                )];
+                spans.extend(diff_line(line, palette).spans);
+                lines.push(Line::from(spans));
+            }
         }
+        // The same word the list's count slot says while its read is out.
+        Some((None, _)) => {
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled(format!("{:<LABEL$}", "diff"), palette.muted()),
+                Span::styled("loading", palette.muted()),
+            ]));
+        }
+        _ => {}
     }
     lines
 }
@@ -1646,13 +1660,14 @@ pub fn render_blocking_error(frame: &mut Frame, error: &ConfigError, palette: &P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cockpit::app::tests::{World, press};
+    use crate::cockpit::app::tests::{World, press, settle};
     use crate::ui::{Depth, GlyphSet};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use toml::Table;
 
     fn draw(app: &mut App, palette: &Palette, width: u16, height: u16) -> Vec<String> {
+        settle(app);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| render(frame, app, palette)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -2241,6 +2256,51 @@ mod tests {
         assert!(text.contains(" changes · loading "), "{text}");
         assert!(text.contains("⠋ loading…"), "{text}");
         assert!(!text.contains("[ ]"), "{text}");
+    }
+
+    #[test]
+    fn the_cockpit_opens_on_a_loading_list_before_its_first_read_returns() {
+        let world = World::new();
+        world.write("local/zshrc", "x");
+        let session = world.session("status");
+        let mut app = App::waiting(session.pending());
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        let text = lines.join("\n");
+        assert!(text.contains(" drift · loading "), "{text}");
+        assert!(text.contains("⠋ loading…"), "{text}");
+        assert!(!text.contains("zshrc"), "{text}");
+        assert!(
+            !lines[0].contains("in sync"),
+            "no result is claimed: {}",
+            lines[0]
+        );
+        let mut narrow = App::waiting(session.pending());
+        let header = &draw(&mut narrow, &Palette::plain(), 40, 20)[0];
+        assert!(!header.contains("in sync"), "{header}");
+        assert!(lines[19].contains("q    quit"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn a_row_whose_content_difference_has_not_arrived_says_loading_in_the_pane() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "j");
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut app, &Palette::plain()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("diff     loading"), "{text}");
+        assert!(!text.contains("@@"), "drawing read no file: {text}");
+
+        let arrived = screen(&mut app, 100, 20);
+        assert!(arrived.contains("@@ -1 +1,2 @@"), "{arrived}");
+        assert!(!arrived.contains("diff     loading"), "{arrived}");
     }
 
     #[test]
