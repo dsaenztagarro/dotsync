@@ -8,6 +8,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-16
+
 ### Added
 
 - **Each cockpit view is checked against the page that draws it.** A test reduces the view and its page state to an outline of regions, nesting and row order at the page's own size, and fails when they differ ([ADR 0010](docs/architecture/decisions/0010-check-each-views-composition-against-its-page-state.md)).
@@ -27,6 +29,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 - **The footer is fixed slots.** Every key hint takes a slot of equal width, a centred key cap and then its label, with no separator, so the keys stand in the same columns on every view. As the terminal narrows all slots shorten together, to short labels and then to keys alone, and past that hints leave whole by rank; motion and `? keys` never leave.
 
 - **The cockpit draws a read in flight and a read that failed.** Reading again, or fetching the mirror's remote, shows *loading* in the panel title's count slot until it returns. A read that fails says so in the panel with its cause and `R retry`, the slot reading *count unknown*; it was an error that closed the screen.
+
+- **`dotsync status` opens its screen at once and answers keys while it reads.** The list says *loading* until the drift read lands, and stays live through a refresh, a fetch and the read after an apply, with `q` leaving at once; no key acts on rows about to be replaced. A file's content diff is read off the screen too, so a large one shows *loading* in the detail panel instead of freezing the cursor. The drift read asks git once per repository rather than per mapping and per file, about five times faster on a real configuration. See [ADR 0011](docs/architecture/decisions/0011-the-cockpit-reads-off-the-terminal-loop.md) ([#34](https://github.com/dsaenztagarro/dotsync/pull/34)).
 
 - **`dotsync status` shows where machine and mirror disagree, and which way each file leans.** Every two-way mapping is read in both directions; a file that differs is `push`, `pull`, `conflict` or `differs`, with the reason in words. dotsync tells the sides apart from the content each file had when it last synced it, recorded under `$XDG_STATE_HOME/dotsync/`, and on a machine with no record yet from the mirror's git history: a copy equal to an earlier commit of the mirror's file is behind it. Nothing is guessed, and a difference nothing classifies waits for a person. See [ADR 0008](docs/architecture/decisions/0008-classify-drift-against-the-last-synced-content.md) and [the explainer](docs/architecture/drift.md).
 - **A mirror repository that would make a sync wrong is called out first.** A mirror behind its git upstream, with uncommitted files, or ahead of its upstream gets one line above the rows saying so, and what to do there when there is something to do. `--fetch`, or `f` in the cockpit, asks the remote first.
@@ -103,6 +107,8 @@ The Ruby gem rewritten as a single self-contained Go binary, with an interactive
 
 - **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented.
 
+[Unreleased]: https://github.com/dsaenztagarro/dotsync/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/dsaenztagarro/dotsync/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/dsaenztagarro/dotsync/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/dsaenztagarro/dotsync/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/dsaenztagarro/dotsync/releases/tag/v0.5.0
