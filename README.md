@@ -717,7 +717,7 @@ A key dotsync does not know is an error that names it and the keys valid in its 
 - `NO_COLOR` — disables ANSI color in output (color is also disabled automatically when stdout is not a TTY).
 - Mirror variables such as `$HOME_MIRROR`, `$XDG_CONFIG_HOME_MIRROR`, etc. — referenced from your mappings and expanded at load time.
 - `DOTSYNC_NO_TUI` — set to any value to disable the [interactive screen](#interactive-screen) everywhere, the same as passing `--no-tui`.
-- `DOTSYNC_NO_CACHE` — accepted as a no-op for compatibility; dotsync parses TOML directly and keeps no on-disk config cache.
+- `DOTSYNC_NO_CACHE` — keeps nothing on disk between reads: the mirror's history is walked on every drift read instead of answered from `$XDG_STATE_HOME/dotsync/history.json`. dotsync parses TOML directly and keeps no config cache either way.
 
 ### Safety Features
 

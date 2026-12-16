@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+use crate::drift::Drift;
 use crate::error::Result;
 use crate::textdiff::FileDiff;
 
@@ -32,6 +33,12 @@ pub enum Done {
         ask: DiffAsk,
         diff: FileDiff,
     },
+    /// The drift of read `generation`, its rows that waited on the mirror's
+    /// history now classified.
+    Settled {
+        generation: u64,
+        drift: Box<Drift>,
+    },
 }
 
 pub struct Reader {
@@ -46,9 +53,39 @@ impl Reader {
         let (jobs, asked) = mpsc::channel::<Job>();
         let (answer, done) = mpsc::channel();
         thread::spawn(move || {
-            while let Ok(first) = asked.recv() {
-                let waiting: Vec<Job> = std::iter::once(first).chain(asked.try_iter()).collect();
-                if answer.send(work(&session, waiting)).is_err() {
+            // A read's rows that wait on the mirror's history, settled once
+            // nothing else is asked; a newer read replaces them.
+            let mut unsettled: Option<(u64, Drift)> = None;
+            loop {
+                let mut waiting: Vec<Job> = asked.try_iter().collect();
+                if waiting.is_empty() {
+                    if let Some((generation, mut drift)) = unsettled.take() {
+                        session.settle(&mut drift);
+                        let settled = Done::Settled {
+                            generation,
+                            drift: Box::new(drift),
+                        };
+                        if answer.send(settled).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                    match asked.recv() {
+                        Ok(first) => waiting.push(first),
+                        Err(_) => return,
+                    }
+                    waiting.extend(asked.try_iter());
+                }
+                let done = work(&session, waiting);
+                if let Done::Read { generation, result } = &done {
+                    unsettled = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|snapshot| snapshot.drift.as_ref())
+                        .filter(|drift| !drift.unsettled.is_empty())
+                        .map(|drift| (*generation, drift.clone()));
+                }
+                if answer.send(done).is_err() {
                     return;
                 }
             }

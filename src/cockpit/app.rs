@@ -8,7 +8,7 @@ use cli_ui::{Hint, Level, Notification, PanelFailure, SearchBox};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Direction;
-use crate::drift::{DriftRow, Lean};
+use crate::drift::{Drift, DriftRow, Lean};
 use crate::engine::Kind;
 use crate::plan::{self, Row};
 use crate::textdiff::{self, FileDiff};
@@ -283,6 +283,41 @@ impl App {
         if matches!(self.mode, Mode::Describe { .. }) && matches!(self.selected(), Selected::None) {
             self.mode = Mode::List;
         }
+    }
+
+    /// Takes the drift whose rows the mirror's history has classified. The
+    /// cursor stays on its file and the ticks stay, though a row that took a
+    /// lean moves to that lean's place in the list.
+    pub fn settle(&mut self, drift: Drift) {
+        let Some(drift_tab) = self.tabs.iter().position(|tab| *tab == Tab::Drift) else {
+            self.snapshot.drift = Some(drift);
+            return;
+        };
+        let shown = std::mem::replace(&mut self.tab, drift_tab);
+        let on = match self.selected() {
+            Selected::Drift(row) => Some(row.local.clone()),
+            _ => None,
+        };
+        self.snapshot.drift = Some(drift);
+        if let Some(local) = on {
+            let rows = &self.snapshot.drift.as_ref().expect("just set").rows;
+            if let Some(at) = self
+                .visible()
+                .iter()
+                .position(|&at| rows[at].local == local)
+            {
+                self.cursors[Tab::Drift.slot()] = at;
+            }
+        }
+        self.tab = shown;
+    }
+
+    /// Whether rows of the drift still wait on the mirror's history.
+    pub fn settling(&self) -> bool {
+        self.snapshot
+            .drift
+            .as_ref()
+            .is_some_and(|drift| !drift.unsettled.is_empty())
     }
 
     pub fn config_lines(&self) -> Vec<ConfigLine> {
@@ -1211,6 +1246,29 @@ pub(crate) mod tests {
 
         press(&mut app, "\x1b");
         assert_eq!(app.mode, Mode::List);
+    }
+
+    #[test]
+    fn a_drift_settled_by_the_mirrors_history_keeps_the_cursor_on_its_file_and_the_ticks() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("status");
+        assert_eq!(app.current(), Tab::Drift);
+        press(&mut app, " ");
+        assert_eq!(app.cursor(), 1);
+
+        let mut settled = app.snapshot.drift.clone().unwrap();
+        settled.rows.rotate_left(1);
+        app.settle(settled);
+
+        let Selected::Drift(row) = app.selected() else {
+            panic!("a drift row is selected");
+        };
+        assert!(row.local.ends_with("/b"), "{}", row.local);
+        assert_eq!(app.cursor(), 0);
+        assert!(app.ticked.iter().any(|path| path.ends_with("/a")));
     }
 
     #[test]
