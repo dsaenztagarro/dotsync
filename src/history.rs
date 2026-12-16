@@ -284,6 +284,24 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_copy_that_changed_is_asked_of_git_again_at_the_same_head() {
+        let mirror = Mirror::new();
+        let copy = mirror.copy("copy", "mine\n");
+        let f = mirror.tracked("f");
+        let cache = mirror.cache();
+        assert_eq!(
+            History::load(&cache).held_before(&mirror.root, &[(&f, &copy)]),
+            [false]
+        );
+
+        fs::write(&copy, "old\n").unwrap();
+        assert_eq!(
+            History::load(&cache).held_before(&mirror.root, &[(&f, &copy)]),
+            [true]
+        );
+    }
+
+    #[test]
     fn a_history_that_keeps_nothing_writes_nothing() {
         let mirror = Mirror::new();
         let stale = mirror.copy("stale", "old\n");

@@ -354,6 +354,11 @@ fn a_second_drift_read_at_the_same_mirror_commit_answers_from_memory_without_wal
     );
     assert_eq!(walks(&[]), 1, "the first read walks the history");
     assert_eq!(walks(&[]), 0, "the second answers from memory");
+    assert_eq!(
+        walks(&[("DOTSYNC_NO_CACHE", "1")]),
+        1,
+        "no cache, nothing read back"
+    );
     world.write("mirror/f", "v3\n");
     git(&["commit", "-q", "-am", "v3"]);
     assert_eq!(walks(&[]), 1, "a new commit is walked again");
