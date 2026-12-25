@@ -36,12 +36,9 @@ gate:
 	cargo test --locked
 	cargo build --locked
 
-# Publishes the release binary for the tag HEAD sits on, from this machine:
-# the macOS gate, then the Apple Silicon build attached to the tag's GitHub
-# release (created when missing). Asset names carry no version, so
-# releases/latest/download/<name> stays a stable URL. Refuses another
-# platform, a dirty tree, an untagged HEAD, a tag not pushed, and a binary
-# whose --version is not the tag's.
+# Publishes the binary for the tag HEAD sits on; docs/guides/releasing.md is
+# the procedure. Asset names carry no version so that
+# releases/latest/download/<name>, which the README installs from, stays put.
 ASSET := $(BIN)-aarch64-apple-darwin.tar.gz
 
 release:
@@ -91,7 +88,7 @@ help:
 	@echo "Makefile targets:"
 	@echo "* build    - build target/release/$(BIN)"
 	@echo "* install  - build and install into \$$PREFIX ($(PREFIX))"
-	@echo "* gate     - the full ship gate: fmt, clippy, test, build (what CI runs)"
+	@echo "* gate     - the full ship gate (what CI runs)"
 	@echo "* release  - on a release tag: gate, then attach the Apple Silicon binary to its GitHub release"
 	@echo "* parity   - differential harness vs an older dotsync (DOTSYNC_ORACLE)"
 	@echo "* design   - vendor the token set from \$$DS ($(DS)) and regenerate the token module"

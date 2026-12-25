@@ -13,13 +13,10 @@ merged work on master
 git push origin vX.Y.Z
    |
    v
-git checkout vX.Y.Z && make release      on an arm64 Mac
-   |   make gate                          <-- the macOS gate
-   |   cargo build --release --locked
-   |   --version must carry X.Y.Z
-   |   target/dotsync-aarch64-apple-darwin.tar.gz + .sha256
+git checkout vX.Y.Z && make release      on an arm64 Mac: runs make gate (the macOS gate) first
+   |
    v
-GitHub release vX.Y.Z (created when missing) with both assets
+GitHub release vX.Y.Z (created when missing) with the binary and its checksum
 ```
 
 ## Steps
@@ -34,8 +31,8 @@ GitHub release vX.Y.Z (created when missing) with both assets
    git checkout master
    ```
 
-   It ends on `released dotsync-aarch64-apple-darwin.tar.gz to vX.Y.Z`.
-4. Check the release page lists `dotsync-aarch64-apple-darwin.tar.gz` and its `.sha256`, then run the README's Installation commands on any Mac: they read `releases/latest/download/`, so they fetch what you just published.
+   It ends on a `released ... to vX.Y.Z` line.
+4. Check the release page lists the binary and its `.sha256`, then run the README's Installation commands on any Mac: they read `releases/latest/download/`, so they fetch what you just published.
 
 `gh` must be signed in with write access to the repository.
 
