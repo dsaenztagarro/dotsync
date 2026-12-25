@@ -32,7 +32,7 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Fixed
 
-- **A backup holds each file at its full path.** Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. A file behind a link the pull replaces is saved where it really is, and one that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
+- **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, what a backup already holds is never written over, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
 
 - **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push therefore creates a mirror folder that does not exist yet. A file on one side and a folder on the other is still invalid.
 

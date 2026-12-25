@@ -727,25 +727,7 @@ fn a_backup_keeps_each_link_as_a_link_and_the_guides_restore_writes_through_none
     assert_eq!(world.read("local/became_file"), "a file now");
     assert!(!world.exists("local/removed_folder"));
 
-    let backup = fs::read_dir(world.at("data/dotsync/backups"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    // The commands of docs/guides/troubleshooting.md, with the root for $HOME.
-    let restored = Command::new("sh")
-        .args([
-            "-c",
-            "(cd \"$1$2\" && find . -type f) | while read -r f; do [ -L \"$2/$f\" ] && rm \"$2/$f\"; done\n\
-             cp -R \"$1$2/.\" \"$2/\"",
-            "restore",
-        ])
-        .arg(&backup)
-        .arg(&world.root)
-        .status()
-        .unwrap();
-    assert!(restored.success());
+    restore(&world, &world.at("home"), None);
     assert_eq!(tree(&world, "local"), before);
     assert_eq!(tree(&world, "outside"), outside);
 }
@@ -875,7 +857,7 @@ fn a_linked_root_that_leads_to_a_folder_holding_the_other_side_is_refused_as_nes
     assert_eq!(world.read("top/local/f"), "x");
 }
 
-/// The backup a world's one pull made, holding each path in full.
+/// The backup a world's one pull made, holding each path as it really is.
 fn backup_of(world: &World) -> String {
     let root = world.at("data/dotsync/backups");
     let mut backups: Vec<_> = fs::read_dir(&root).unwrap().flatten().collect();
@@ -1058,4 +1040,167 @@ fn drift_reads_two_links_that_lead_to_pipes_without_opening_them() {
     );
     let recorded = world.stdout_in_time(&["drift"]);
     assert!(recorded.contains("lp"), "{recorded}");
+}
+
+/// Runs the commands of the restore guide as written, on the world's one
+/// backup, as the person whose home is `home`: all of it, or with `one` the
+/// guide's single-file command.
+fn restore(world: &World, home: &str, one: Option<&str>) {
+    let guide = include_str!("../docs/guides/troubleshooting.md");
+    let section = guide.split("## Restoring from a backup").nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    let blocks: Vec<&str> = section
+        .split("```sh\n")
+        .skip(1)
+        .map(|rest| rest.split("```").next().unwrap())
+        .collect();
+    assert_eq!(blocks.len(), 3, "set up, all of it, one file");
+    let mut script = format!("{}{}", blocks[0], blocks[if one.is_some() { 2 } else { 1 }]);
+    if let Some(file) = one {
+        script = script.replace(".zshenv", file);
+    }
+    let script = script.replace(
+        "~/.local/share/dotsync/backups/YYYYMMDDHHMMSS",
+        &backup_of(world),
+    );
+    let status = Command::new("sh")
+        .args(["-c", &script])
+        .env("HOME", home)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{script}");
+}
+
+/// Every file saved anywhere in the backups holds one of these contents.
+fn saved_contents(world: &World) -> Vec<String> {
+    tree(world, "data/dotsync/backups")
+        .into_iter()
+        .map(|(_, content)| content)
+        .collect()
+}
+
+#[test]
+fn a_file_behind_a_link_first_reached_after_an_earlier_row_moved_the_folder_is_saved_where_it_is() {
+    let world = World::new(
+        "[[pull.mappings]]\nsrc = \"$ROOT/top\"\ndest = \"$ROOT/local\"\nonly = [\"a\"]\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/second\"\ndest = \"$ROOT/local/a\"\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/third\"\ndest = \"$ROOT/local/Y/b\"\n",
+    );
+    world.write("out/one/f", "ONE");
+    world.write("out/two/f", "TWO");
+    world.write("third/f", "from the mirror");
+    for folder in ["local/X", "local/Y", "top", "second"] {
+        fs::create_dir_all(world.at(folder)).unwrap();
+    }
+    link(&world.at("out/one"), &world.at("local/X/b"));
+    link(&world.at("out/one"), &world.at("local/Y/b"));
+    link("X", &world.at("local/a"));
+    link("Y", &world.at("top/a"));
+    link(&world.at("out/two"), &world.at("second/b"));
+
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+    assert_eq!(world.read("out/one/f"), "ONE", "no row names it: {out}");
+    assert_eq!(world.read("out/two/f"), "from the mirror", "{out}");
+    let backup = backup_of(&world);
+    let copy = fs::read_to_string(format!("{backup}{}", world.at("out/two/f")));
+    assert_eq!(copy.ok().as_deref(), Some("TWO"), "{out}");
+}
+
+#[test]
+fn a_link_spelled_in_another_case_is_never_written_through_from_the_backup() {
+    let world = World::new(
+        "[[pull.mappings]]\nsrc = \"$ROOT/conf\"\ndest = \"$ROOT/local\"\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/nv\"\ndest = \"$ROOT/local/nvim\"\n",
+    );
+    world.write("out/old/f", "OLD");
+    world.write("out/new/f", "NEW");
+    world.write("nv/f", "from the mirror");
+    fs::create_dir_all(world.at("conf")).unwrap();
+    link(&world.at("out/old"), &world.at("local/Nvim"));
+    link(&world.at("out/new"), &world.at("conf/Nvim"));
+
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+    // A disk that ignores case overwrites out/new/f, one that does not leaves it.
+    assert_eq!(world.read("out/old/f"), "OLD", "no row names it: {out}");
+    if world.read("out/new/f") != "NEW" {
+        assert!(saved_contents(&world).contains(&"NEW".to_string()), "{out}");
+    }
+}
+
+#[test]
+fn two_names_differing_in_case_never_replace_the_saved_original() {
+    let world = World::new(
+        "[[pull.mappings]]\nsrc = \"$ROOT/base\"\ndest = \"$ROOT/local\"\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/over\"\ndest = \"$ROOT/local\"\n",
+    );
+    world.write("local/Readme", "FOUND");
+    world.write("base/Readme", "base");
+    world.write("over/README", "over");
+
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+    assert!(
+        saved_contents(&world).contains(&"FOUND".to_string()),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_second_pull_in_the_same_second_saves_into_a_folder_of_its_own() {
+    let world = World::two_way();
+    world.write("local/f", "first");
+    world.write("mirror/f", "second");
+    world.run(&["pull", "--apply", "--yes"]);
+    world.write("mirror/f", "third");
+    world.run(&["pull", "--apply", "--yes"]);
+
+    let saved = saved_contents(&world);
+    for content in ["first", "second"] {
+        assert!(saved.contains(&content.to_string()), "{saved:?}");
+    }
+}
+
+/// A home whose `.config` is a link to a folder, pulled into with `force`, so
+/// that a file also takes a folder's place.
+fn linked_config() -> World {
+    let world = World::new(
+        "[[pull.mappings]]\nsrc = \"$ROOT/conf\"\ndest = \"$ROOT/home/.config\"\nforce = true\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/zshenv\"\ndest = \"$ROOT/home/.zshenv\"\n",
+    );
+    world.write("home/dots/config/f", "mine");
+    world.write("home/dots/config/thing/old", "in a folder");
+    world.write("home/.zshenv", "my env");
+    link("dots/config", &world.at("home/.config"));
+    world.write("conf/f", "theirs");
+    world.write("conf/thing", "now a file");
+    world.write("zshenv", "their env");
+    world
+}
+
+#[test]
+fn the_guides_restore_gives_back_the_tree_through_a_linked_folder_and_a_file_in_a_folders_place() {
+    let world = linked_config();
+    let before = tree(&world, "home");
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("home/dots/config/thing"), "now a file", "{out}");
+
+    restore(&world, &world.at("home"), None);
+
+    assert_eq!(tree(&world, "home"), before);
+    assert!(fs::read_link(world.at("home/.config")).is_ok());
+}
+
+#[test]
+fn the_guides_single_file_restore_works_where_the_home_folders_path_runs_through_a_link() {
+    let world = linked_config();
+    link(&world.at("home"), &world.at("linked-home"));
+    world.run(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("home/.zshenv"), "their env");
+
+    restore(&world, &world.at("linked-home"), Some(".zshenv"));
+
+    assert_eq!(world.read("home/.zshenv"), "my env");
+    assert_eq!(world.read("home/dots/config/f"), "theirs");
 }

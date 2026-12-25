@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
 use crate::config::{Config, Direction};
 use crate::engine::{self, Change, Diff, Kind};
@@ -308,9 +309,17 @@ fn timestamp() -> String {
     jiff::Zoned::now().strftime("%Y%m%d%H%M%S").to_string()
 }
 
-/// The folder a backup taken now goes to.
+/// The folder a backup taken now goes to: one no earlier run has used, as
+/// nothing a backup already holds is written over.
 pub fn new_backup_root(config: &Config) -> String {
-    paths::join(&config.backups_root(), &timestamp())
+    let first = paths::join(&config.backups_root(), &timestamp());
+    let mut root = first.clone();
+    let mut n = 1;
+    while fs::symlink_metadata(&root).is_ok() {
+        n += 1;
+        root = format!("{first}-{n:03}");
+    }
+    root
 }
 
 /// Deletes every backup past the newest [`BACKUPS_KEPT`], returning them.
@@ -379,13 +388,8 @@ pub fn apply_rows(
     let mut report = Report::default();
     let backup = (direction == Direction::Pull).then(|| new_backup_root(config));
     let mut backed_up = false;
-    let links: Vec<String> = rows
-        .iter()
-        .map(|row| &row.change.dest)
-        .filter(|dest| is_symlink(dest))
-        .flat_map(|dest| [dest.clone(), real_path(dest)])
-        .collect();
-    // What this run has put in place, so none of it is saved as what it found.
+    // The entries this run has put in place, however a later row spells them,
+    // so none of them is saved as what it found.
     let mut placed = HashSet::new();
 
     let mut touched: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -401,9 +405,10 @@ pub fn apply_rows(
         let mapping = &mappings[row.mapping];
         // Saved just before it is written: an earlier row may have pointed a
         // link above it somewhere else.
+        let found = identity(&change.dest);
         let saved = match &backup {
-            Some(root) if !placed.contains(&real_path(&change.dest)) => {
-                back_up(&change.dest, root, &links)
+            Some(root) if found.is_none_or(|entry| !placed.contains(&entry)) => {
+                back_up(&change.dest, root)
             }
             _ => Ok(false),
         };
@@ -434,7 +439,8 @@ pub fn apply_rows(
                 if change.kind == Kind::Removed {
                     report.removed.push(change.display.clone());
                 } else {
-                    placed.insert(real_path(&change.dest));
+                    let now = identity(&change.dest);
+                    placed.extend(now.filter(|_| now != found));
                     report.written.push(change.display.clone());
                     touched
                         .entry(row.mapping)
@@ -458,42 +464,48 @@ pub fn apply_rows(
     report
 }
 
-/// `path` with the folder holding it spelled without links.
-fn real_path(path: &str) -> String {
-    fs::canonicalize(paths::dir_name(path)).map_or_else(
-        |_| path.to_string(),
-        |dir| paths::join(&dir.to_string_lossy(), &paths::base_name(path)),
-    )
+/// Which entry is at `path`, a link being itself and not what it leads to.
+fn identity(path: &str) -> Option<(u64, u64)> {
+    let entry = fs::symlink_metadata(path).ok()?;
+    Some((entry.dev(), entry.ino()))
 }
 
 /// Copies what is at `dest` into the backup at `root`, a link as a link, and
-/// says whether there was anything to copy. It goes to its full path or, when
-/// that leads through one of the `links` the run replaces, to where it really
-/// is: the backup holds that link too, and a copy beneath it would be written
-/// through it.
-fn back_up(dest: &str, root: &str, links: &[String]) -> Result<bool, TransferError> {
-    let through = links
-        .iter()
-        .any(|link| dest.starts_with(&format!("{link}/")));
-    let at = if through {
-        real_path(dest)
-    } else {
-        dest.to_string()
-    };
-    let target = paths::join(root, &at);
-    let copied = if is_symlink(dest) {
-        transfer::copy_symlink(dest, &target)
-    } else if is_file(dest) {
-        transfer::copy_file(dest, &target)
-    } else {
+/// says whether there was anything to copy. It goes to its real path, the
+/// folders above it spelled without links, so no path in a backup runs through
+/// a link the backup holds. What the backup already holds there stays.
+fn back_up(dest: &str, root: &str) -> Result<bool, TransferError> {
+    let link = is_symlink(dest);
+    if !link && !is_file(dest) {
         return Ok(false);
-    };
-    copied.map(|()| true).map_err(|error| {
+    }
+    let failed = |reason: String| {
         TransferError::Other(format!(
-            "Left as it was, the backup of '{dest}' failed: {}",
-            error.message()
+            "Left as it was, the backup of '{dest}' failed: {reason}"
         ))
-    })
+    };
+    let folder =
+        fs::canonicalize(paths::dir_name(dest)).map_err(|error| failed(error.to_string()))?;
+    let real = paths::join(&folder.to_string_lossy(), &paths::base_name(dest));
+    let target = paths::join(root, &real);
+    let mut above = paths::dir_name(&target);
+    while above.len() > root.len() {
+        if is_symlink(&above) {
+            return Err(failed(format!("'{above}' is a link")));
+        }
+        above = paths::dir_name(&above);
+    }
+    if fs::symlink_metadata(&target).is_ok_and(|held| !held.is_dir()) {
+        return Ok(true);
+    }
+    let copied = if link {
+        transfer::copy_symlink(dest, &target)
+    } else {
+        transfer::copy_file(dest, &target)
+    };
+    copied
+        .map(|()| true)
+        .map_err(|error| failed(error.message().to_string()))
 }
 
 /// Records, for a mapping just applied whole, every file its two sides now
