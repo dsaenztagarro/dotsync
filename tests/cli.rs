@@ -363,3 +363,281 @@ fn a_second_drift_read_at_the_same_mirror_commit_answers_from_memory_without_wal
     git(&["commit", "-q", "-am", "v3"]);
     assert_eq!(walks(&[]), 1, "a new commit is walked again");
 }
+
+/// Every path under `rel` with its content, so two moments can be compared.
+fn tree(world: &World, rel: &str) -> Vec<(String, String)> {
+    fn visit(dir: &Path, found: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let content = fs::read_to_string(&path).unwrap_or_default();
+            found.push((path.to_string_lossy().into_owned(), content));
+            if path.is_dir() {
+                visit(&path, found);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(Path::new(&world.at(rel)), &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn a_backup_restores_two_mappings_whose_paths_end_in_the_same_name() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/config/git\"\nremote = \"$ROOT/mirror/config/git\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/data/git\"\nremote = \"$ROOT/mirror/data/git\"\n",
+    );
+    for side in ["config", "data"] {
+        world.write(&format!("local/{side}/git/f"), &format!("my {side}"));
+        world.write(&format!("mirror/{side}/git/f"), "theirs");
+    }
+    let before = tree(&world, "local");
+
+    world.run(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("local/config/git/f"), "theirs");
+
+    let backup = fs::read_dir(world.at("data/dotsync/backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let restored = Command::new("cp")
+        .args(["-R", &format!("{}{}/.", backup.display(), world.root)])
+        .arg(&world.root)
+        .status()
+        .unwrap();
+    assert!(restored.success());
+    assert_eq!(tree(&world, "local"), before);
+}
+
+#[test]
+fn a_pull_that_overwrites_nothing_makes_no_backup() {
+    let world = World::two_way();
+    world.write("mirror/new", "x");
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("local/new"), "x");
+    assert!(!out.contains("Backup created"), "{out}");
+    assert!(!world.exists("data/dotsync/backups"));
+}
+
+#[test]
+fn a_missing_destination_is_listed_by_a_preview_and_created_by_an_apply_either_way() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/a/dir\"\nremote = \"$ROOT/mirror/a/dir\"\nforce = true\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/b/file\"\nremote = \"$ROOT/mirror/b/file\"\n",
+    );
+    for (from, to, verb) in [("mirror", "local", "pull"), ("local", "mirror", "push")] {
+        for side in ["local", "mirror"] {
+            fs::remove_dir_all(world.at(side)).unwrap();
+            fs::create_dir_all(world.at(side)).unwrap();
+        }
+        world.write(&format!("{from}/a/dir/f"), "x");
+        world.write(&format!("{from}/b/file"), "y");
+
+        let preview = world.stdout(&[verb]);
+        assert_eq!(
+            preview,
+            format!(
+                "Differences:\n+ $ROOT/{to}/a/dir\n+ $ROOT/{to}/a/dir/f\n+ $ROOT/{to}/b/file\n\n"
+            )
+        );
+        assert!(tree(&world, to).is_empty(), "a preview writes nothing");
+
+        world.run(&[verb, "--apply", "--yes"]);
+        assert_eq!(world.read(&format!("{to}/a/dir/f")), "x");
+        assert_eq!(world.read(&format!("{to}/b/file")), "y");
+        assert_eq!(world.stdout(&[verb]), "Differences:\n  No differences\n\n");
+    }
+}
+
+#[test]
+fn drift_lists_what_a_folder_only_one_side_has_holds() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/a\"\nremote = \"$ROOT/mirror/a\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/b\"\nremote = \"$ROOT/mirror/b\"\n",
+    );
+    world.write("local/a/f", "x");
+    world.write("mirror/b/f", "x");
+    assert_eq!(
+        world.stdout(&["drift"]),
+        "push machine <root>/local/a/f <root>/mirror/a/f only on this machine\n\
+         pull mirror <root>/local/b/f <root>/mirror/b/f only in the mirror\n"
+    );
+}
+
+#[test]
+fn a_mapping_naming_an_unset_variable_has_no_drift() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$NOWHERE_SET/mirror\"\n",
+    );
+    world.write("local/f", "x");
+    let output = world.run(&["drift"]);
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn the_mappings_and_invalid_paths_a_pipe_gets_hold_no_escape() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/gone\"\nremote = \"$ROOT/gone-too\"\n",
+    );
+    for args in [["status", "-v"], ["push", "-v"]] {
+        let out = world.stdout(&args);
+        assert!(out.contains("  $ROOT/local → $ROOT/mirror\n"), "{out}");
+        assert!(out.contains("Invalid Paths (1):"), "{out}");
+        assert!(!out.contains('\x1b'), "{out}");
+    }
+}
+
+#[test]
+fn an_applied_run_copies_every_file_its_preview_lists() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nignore = [\"cache\"]\n",
+    );
+    world.write("local/cache/x", "x");
+    world.write("local/cachet", "x");
+    assert!(
+        world
+            .stdout(&["push", "--apply", "--yes"])
+            .contains("+ $ROOT/mirror/cachet")
+    );
+    assert!(world.exists("mirror/cachet"));
+    assert!(!world.exists("mirror/cache"));
+}
+
+#[test]
+fn a_file_meeting_a_folder_is_listed_and_refused_and_the_rest_still_applies() {
+    let world = World::two_way();
+    world.write("local/thing", "x");
+    world.write("local/zfile", "x");
+    world.write("mirror/thing/kept", "k");
+    let out = world.stdout(&["push", "--apply", "--yes"]);
+    assert!(out.contains("~ $ROOT/mirror/thing\n"), "{out}");
+    assert!(out.contains("Cannot overwrite directory"), "{out}");
+    assert_eq!(world.read("mirror/thing/kept"), "k");
+    assert!(world.exists("mirror/zfile"));
+}
+
+#[test]
+fn a_one_file_mapping_copies_what_its_symlink_points_at_and_a_folder_recreates_its_links() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/rc\"\nremote = \"$ROOT/mirror/rc\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/dir\"\nremote = \"$ROOT/mirror/dir\"\n",
+    );
+    world.write("home/real", "content");
+    fs::create_dir_all(world.at("local/dir")).unwrap();
+    std::os::unix::fs::symlink(world.at("home/real"), world.at("local/rc")).unwrap();
+    std::os::unix::fs::symlink(world.at("home/real"), world.at("local/dir/link")).unwrap();
+    world.run(&["push", "--apply", "--yes"]);
+    assert_eq!(world.read("mirror/rc"), "content");
+    let linked = |rel: &str| {
+        fs::symlink_metadata(world.at(rel))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    };
+    assert!(!linked("mirror/rc"));
+    assert!(linked("mirror/dir/link"));
+}
+
+#[test]
+fn force_hooks_runs_the_hooks_of_a_mapping_with_no_change_over_every_file() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nhooks = { post_push = \"echo {files}\" }\n",
+    );
+    world.write("local/f", "same");
+    world.write("mirror/f", "same");
+    let quiet = world.stdout(&["push", "--apply", "--yes", "-q"]);
+    assert_eq!(quiet, "Mappings pushed\n");
+    let forced = world.stdout(&["push", "--apply", "--yes", "-q", "--force-hooks"]);
+    assert!(
+        forced.contains("Hook succeeded: echo <root>/mirror/f"),
+        "{forced}"
+    );
+}
+
+#[test]
+fn a_whole_pull_removes_what_its_only_filter_stopped_matching_and_backs_it_up() {
+    let world = World::new(
+        "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [\"a\", \"b\"]\n",
+    );
+    world.write("mirror/a", "1");
+    world.write("mirror/b", "1");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert!(world.exists("home/b"));
+
+    world.write(
+        "dotsync.toml",
+        "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [\"a\"]\n",
+    );
+    world.write("mirror/a", "22");
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+    assert!(
+        out.contains("Orphans to remove:\n- <root>/home/b\n"),
+        "{out}"
+    );
+    assert!(!world.exists("home/b"));
+    assert_eq!(world.read("home/a"), "22");
+    let saved = tree(&world, "data/dotsync/backups");
+    assert!(
+        saved
+            .iter()
+            .any(|(path, content)| path.ends_with("/home/b") && content == "1"),
+        "{saved:?}"
+    );
+    let again = world.stdout(&["pull", "--apply", "--yes"]);
+    assert!(!again.contains("Orphans"), "{again}");
+}
+
+#[test]
+fn a_flag_that_would_do_nothing_is_refused() {
+    let world = World::two_way();
+    for flag in ["--create-dest", "--only-diff", "--trace", "--no-legend"] {
+        let output = world.run(&["push", flag]);
+        assert_eq!(output.status.code(), Some(2), "{flag}");
+    }
+}
+
+#[test]
+fn under_force_a_file_takes_the_place_of_the_folder_its_removals_empty() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    world.write("local/thing", "now a file");
+    world.write("mirror/thing/old", "x");
+    world.run(&["push", "--apply", "--yes"]);
+    assert_eq!(world.read("mirror/thing"), "now a file");
+}
+
+#[test]
+fn a_folder_both_sides_have_outlives_the_last_file_force_removes_from_it() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    fs::create_dir_all(world.at("local/dir")).unwrap();
+    world.write("mirror/dir/old", "x");
+    world.run(&["push", "--apply", "--yes"]);
+    assert!(world.exists("mirror/dir"));
+    assert!(!world.exists("mirror/dir/old"));
+    assert!(world.stdout(&["push"]).contains("No differences"));
+}
+
+#[test]
+fn a_symlink_is_a_change_when_its_target_moved_and_none_once_applied_even_if_it_leads_nowhere() {
+    let world = World::two_way();
+    let link = |target: &str, rel: &str| std::os::unix::fs::symlink(target, world.at(rel)).unwrap();
+    link("nowhere", "local/dangling");
+    link("new", "local/moved");
+    link("old", "mirror/moved");
+    fs::create_dir_all(world.at("local/new")).unwrap();
+    fs::create_dir_all(world.at("mirror/old")).unwrap();
+    let out = world.stdout(&["push", "--apply", "--yes"]);
+    assert!(out.contains("+ $ROOT/mirror/dangling\n"), "{out}");
+    assert!(out.contains("~ $ROOT/mirror/moved\n"), "{out}");
+    let target = fs::read_link(world.at("mirror/moved")).unwrap();
+    assert_eq!(target.to_str(), Some("new"));
+    assert!(world.stdout(&["push"]).contains("No differences"));
+}

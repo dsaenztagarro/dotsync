@@ -48,7 +48,7 @@ After switching machines that is the wrong unit: a few files should go one way, 
 - **Easy:** syncing a subset in both directions in one sitting, with the content in view.
 - **Harder:** the cockpit is no longer a pure function of one snapshot. It is a pure function of the latest snapshot, and every apply ends in a new read.
 - **New obligation:** a selection's write path has its own tests, since the parity harness only holds whole runs.
-- **Open:** a whole run started from the cockpit still applies file by file, not through the mapping-level transfer `--apply` uses. They write the same files; if they are ever shown to differ, the cockpit's `A` should call the whole-run path.
+- **Open:** a whole run started from the cockpit still applies file by file, not through the mapping-level transfer `--apply` uses. They write the same files; if they are ever shown to differ, the cockpit's `A` should call the whole-run path. Settled by [ADR 0015](0015-a-run-applies-its-rows-and-nothing-else-writes.md): `--apply` applies the rows too.
 
 ## References
 

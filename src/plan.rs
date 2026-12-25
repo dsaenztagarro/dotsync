@@ -3,6 +3,7 @@
 //! behind. A preview draws it, a run applies it whole, and a person can apply
 //! any of its rows alone, in the run's direction or against it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 
@@ -160,13 +161,6 @@ impl Plan {
             .flatten()
             .map(|diff| diff.changes.len())
             .sum()
-    }
-
-    pub fn valid_count(&self) -> usize {
-        self.mappings
-            .iter()
-            .filter(|mapping| mapping.valid())
-            .count()
     }
 
     /// Every change, added then modified then removed, by path within each,
@@ -338,55 +332,14 @@ pub fn purge_old_backups(config: &Config) -> Vec<String> {
     purged
 }
 
-/// Copies what a pull of `mappings` is about to overwrite into `root`.
-pub fn backup_mappings(mappings: &[&Mapping], root: &str) -> bool {
-    if mappings.is_empty() || fs::create_dir_all(root).is_err() {
-        return false;
-    }
+/// Records what each `only` mapping of a pull now holds, which is what a later
+/// pull finds its orphans against.
+pub fn record_manifests(mappings: &[&Mapping], manifests_root: &str) {
     for mapping in mappings {
-        if !mapping.backup_possible() {
-            continue;
-        }
-        let Some(base) = mapping.backup_basename() else {
-            continue;
-        };
-        let target = paths::join(root, &base);
-        if is_file(mapping.src()) {
-            let _ = transfer::copy_file(mapping.dest(), &target);
-        } else {
-            let backup = Mapping::new(
-                crate::mapping::Attributes {
-                    src: mapping.dest().to_string(),
-                    dest: target,
-                    only: mapping.original_only().to_vec(),
-                    ignore: mapping.original_ignores().to_vec(),
-                    ..Default::default()
-                },
-                mapping.env(),
-            );
-            let _ = transfer::run(&backup, None);
+        if let Some(manifest) = orphan_manifest(mapping, manifests_root) {
+            let _ = manifest.write(&dest_files_matching(mapping));
         }
     }
-    true
-}
-
-/// Removes the orphans of every `only` mapping of a pull, and records what
-/// each now holds. Returns the paths removed.
-pub fn cleanup_orphans(mappings: &[&Mapping], manifests_root: &str) -> Vec<String> {
-    let mut removed = Vec::new();
-    for mapping in mappings {
-        let Some(manifest) = orphan_manifest(mapping, manifests_root) else {
-            continue;
-        };
-        let current = dest_files_matching(mapping);
-        for orphan in manifest.orphans(&current) {
-            if exists(&orphan) && fs::remove_file(&orphan).is_ok() {
-                removed.push(orphan);
-            }
-        }
-        let _ = manifest.write(&current);
-    }
-    removed
 }
 
 /// The machine-side and mirror-side path of a change applied in `direction`.
@@ -411,9 +364,10 @@ pub fn record_synced(state: &mut SyncState, direction: Direction, change: &Chang
     }
 }
 
-/// Applies `rows` alone, one file at a time, in `direction`: the files a
-/// person picked, whichever way they picked to send them. `mappings` are the
-/// rows' owners, oriented for `direction`.
+/// Applies `rows`, one file at a time, in `direction`: a whole run's, or the
+/// ones a person picked, whichever way they picked to send them. `mappings`
+/// are the rows' owners, oriented for `direction`. A pull first copies each
+/// file it will replace or remove into a backup, at the file's full path.
 pub fn apply_rows(
     config: &Config,
     direction: Direction,
@@ -427,20 +381,7 @@ pub fn apply_rows(
         let root = new_backup_root(config);
         let mut backed_up = false;
         for row in rows.iter().filter(|row| is_file(&row.change.dest)) {
-            let mapping = &mappings[row.mapping];
-            let base = paths::base_name(mapping.dest());
-            let target = if row.orphan {
-                match row
-                    .change
-                    .dest
-                    .strip_prefix(&format!("{}/", mapping.dest()))
-                {
-                    Some(rel) => paths::join(&paths::join(&root, &base), rel),
-                    None => paths::join(&root, &paths::base_name(&row.change.dest)),
-                }
-            } else {
-                paths::join(&paths::join(&root, &base), &row.change.rel)
-            };
+            let target = paths::join(&root, &row.change.dest);
             backed_up |= transfer::copy_file(&row.change.dest, &target).is_ok();
         }
         if backed_up {
@@ -449,8 +390,12 @@ pub fn apply_rows(
         }
     }
 
-    let mut touched: Vec<(usize, Vec<String>)> = Vec::new();
-    for row in rows {
+    let mut touched: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    // Removals first: a file may take the place of a folder they empty.
+    let (removed, written): (Vec<&Row>, Vec<&Row>) = rows
+        .iter()
+        .partition(|row| row.change.kind == Kind::Removed);
+    for row in removed.into_iter().chain(written) {
         let change = &row.change;
         let mapping = &mappings[row.mapping];
         let result = match change.kind {
@@ -458,8 +403,13 @@ pub fn apply_rows(
                 let _ = fs::remove_dir(&change.dest);
                 Ok(())
             }
-            Kind::Removed => transfer::remove_file_and_prune(&change.dest, mapping.dest()),
-            _ if is_symlink(&change.src) => transfer::copy_symlink(&change.src, &change.dest),
+            Kind::Removed => {
+                transfer::remove_file_and_prune(&change.dest, mapping.dest(), mapping.src())
+            }
+            // A mapping of one file names the content, wherever its source keeps it.
+            _ if is_symlink(&change.src) && !change.rel.is_empty() => {
+                transfer::copy_symlink(&change.src, &change.dest)
+            }
             _ if change.directory => {
                 fs::create_dir_all(&change.dest).map_err(|error| TransferError::from_io(&error))
             }
@@ -473,10 +423,10 @@ pub fn apply_rows(
                     report.removed.push(change.display.clone());
                 } else {
                     report.written.push(change.display.clone());
-                    match touched.iter_mut().find(|(at, _)| *at == row.mapping) {
-                        Some((_, files)) => files.push(change.display.clone()),
-                        None => touched.push((row.mapping, vec![change.display.clone()])),
-                    }
+                    touched
+                        .entry(row.mapping)
+                        .or_default()
+                        .push(change.display.clone());
                 }
             }
         }
@@ -695,7 +645,7 @@ mod tests {
         assert!(!world.plan(&config).has_differences());
         let backup = report.backup.expect("a pull backs up what it overwrites");
         assert_eq!(
-            fs::read_to_string(format!("{backup}/local/f")).unwrap(),
+            fs::read_to_string(format!("{backup}{}", world.at("local/f"))).unwrap(),
             "local edit"
         );
     }
@@ -820,11 +770,8 @@ mod tests {
         let rows = plan.rows();
         assert!(rows[0].orphan);
 
-        let mappings: Vec<&Mapping> = plan.mappings.iter().collect();
-        assert_eq!(
-            cleanup_orphans(&mappings, &config.manifests_root()),
-            [world.at("home/dropped")]
-        );
+        let mut state = SyncState::load(&config.state_path());
+        apply_rows(&config, Direction::Pull, &plan.mappings, &rows, &mut state);
         assert!(!exists(&world.at("home/dropped")));
     }
 

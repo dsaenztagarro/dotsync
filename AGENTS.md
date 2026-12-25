@@ -57,9 +57,9 @@ Key modules under `src/`:
 - `fnmatch`, `fsutil`: Ruby-compatible glob matching with default flags, size-first comparison, the walk.
 - `mapping`: one source synced to one destination, with its `force`, `only`, `ignore`, hooks and validity.
 - `engine`: the diff of one mapping: source index, subtree pruning, force-mode removals, ignore filtering.
-- `transfer`: atomic copy, symlink recreation, type-conflict refusal, empty-folder pruning.
+- `transfer`: one file's atomic copy, symlink recreation, type-conflict refusal, empty-folder pruning.
 - `config`: TOML load, `source`, `include`, deep-merge, `[vars]`, shorthands, validation, the self-reference finding.
-- `plan`: every mapping's changes computed once; applying a whole run or any rows of it; backups and orphans.
+- `plan`: every mapping's changes computed once; applying its rows, all of them or any, which is the one write path; backups and orphans.
 - `drift`, `state`, `repo`: the two-way read, the last-synced record, the mirror as a git repository.
 - `textdiff`: one file's content difference as lines.
 - `run`, `render`, `watch`: the plain line face and the watch daemon.

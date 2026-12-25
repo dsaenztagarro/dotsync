@@ -207,7 +207,7 @@ diff_removals      = 88
 ```
 
 Without `[colors]`, the cockpit takes the design system's colours and the plain output the defaults above.
-The change colours are never written to a pipe, nor when `NO_COLOR` is set; the variable names in the plain mappings table and invalid paths are coloured even then.
+Colour is never written to a pipe, nor when `NO_COLOR` is set.
 
 ## Rules worth knowing
 

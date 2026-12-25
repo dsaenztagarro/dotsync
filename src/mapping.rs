@@ -3,7 +3,6 @@
 //! the transfer rely on. The predicates reproduce the Ruby original, quirks
 //! included, because they decide which files a configuration moves.
 
-use std::fs;
 use std::io;
 
 use crate::fnmatch::{fnmatch, has_glob_meta};
@@ -19,7 +18,8 @@ pub enum Invalidity {
     PathsSame,
     PathsNested,
     SrcMissing,
-    DestMissing,
+    /// A file on one side and a directory on the other.
+    KindsDiffer,
 }
 
 impl Invalidity {
@@ -41,9 +41,9 @@ impl Invalidity {
                 "source does not exist".to_string(),
                 "check config or pull first",
             ),
-            Invalidity::DestMissing => (
-                "destination directory does not exist".to_string(),
-                "--create-dest",
+            Invalidity::KindsDiffer => (
+                "one side is a file and the other a directory".to_string(),
+                "check config",
             ),
             Invalidity::PathsSame => (
                 "source and destination are the same".to_string(),
@@ -180,8 +180,9 @@ impl Mapping {
         }
     }
 
+    /// Whether a directory goes to a directory, or to nothing yet.
     pub fn directories(&self) -> bool {
-        is_dir(&self.src) && is_dir(&self.dest)
+        is_dir(&self.src) && (is_dir(&self.dest) || !exists(&self.dest))
     }
 
     pub fn files(&self) -> bool {
@@ -193,7 +194,7 @@ impl Mapping {
     }
 
     pub fn file_present_in_src_only(&self) -> bool {
-        is_file(&self.src) && !exists(&self.dest) && is_dir(&paths::dir_name(&self.dest))
+        is_file(&self.src) && !exists(&self.dest)
     }
 
     pub fn valid(&self) -> bool {
@@ -220,29 +221,7 @@ impl Mapping {
         if !exists(&self.src) {
             return Some(Invalidity::SrcMissing);
         }
-        Some(Invalidity::DestMissing)
-    }
-
-    /// Whether the only thing wrong is a destination `mkdir -p` would fix.
-    pub fn dest_creatable(&self) -> bool {
-        if self.invalidity() != Some(Invalidity::DestMissing) {
-            return false;
-        }
-        if is_dir(&self.src) {
-            !exists(&self.dest)
-        } else if is_file(&self.src) {
-            !exists(&self.dest) && !exists(&paths::dir_name(&self.dest))
-        } else {
-            false
-        }
-    }
-
-    pub fn create_dest(&self) -> io::Result<()> {
-        if is_dir(&self.src) {
-            fs::create_dir_all(&self.dest)
-        } else {
-            fs::create_dir_all(paths::dir_name(&self.dest))
-        }
+        Some(Invalidity::KindsDiffer)
     }
 
     pub fn file_changed(&self) -> io::Result<bool> {
@@ -250,20 +229,6 @@ impl Mapping {
             return Ok(false);
         }
         files_differ(&self.src, &self.dest)
-    }
-
-    pub fn backup_possible(&self) -> bool {
-        self.valid() && exists(&self.dest)
-    }
-
-    pub fn backup_basename(&self) -> Option<String> {
-        if !self.valid() {
-            return None;
-        }
-        if !exists(&self.dest) {
-            return Some(paths::dir_name(&self.dest));
-        }
-        Some(paths::base_name(&self.dest))
     }
 
     /// Whether `path` is inside an `only` entry.
@@ -401,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_whose_destination_folder_exists_is_valid_before_its_first_sync() {
+    fn a_file_is_valid_before_its_first_sync() {
         let tree = Tree::new();
         fs::write(tree.dir.path().join("src/f"), "x").unwrap();
         let mapping = Mapping::new(
@@ -445,29 +410,25 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_source_and_a_missing_destination_are_told_apart() {
+    fn a_missing_destination_is_valid_and_a_missing_source_or_a_file_meeting_a_directory_is_not() {
         let tree = Tree::new();
-        let no_src = Mapping::new(
-            Attributes {
-                src: tree.path("gone"),
-                dest: tree.path("dest"),
-                ..Attributes::default()
-            },
-            &tree.env(),
-        );
-        let no_dest = Mapping::new(
-            Attributes {
-                src: tree.path("src"),
-                dest: tree.path("new/dest"),
-                ..Attributes::default()
-            },
-            &tree.env(),
-        );
-        assert_eq!(no_src.invalidity(), Some(Invalidity::SrcMissing));
-        assert_eq!(no_dest.invalidity(), Some(Invalidity::DestMissing));
-        assert!(no_dest.dest_creatable());
-        no_dest.create_dest().unwrap();
-        assert!(no_dest.valid());
+        fs::write(tree.dir.path().join("src/f"), "x").unwrap();
+        let invalidity = |src: &str, dest: &str| {
+            Mapping::new(
+                Attributes {
+                    src: tree.path(src),
+                    dest: tree.path(dest),
+                    ..Attributes::default()
+                },
+                &tree.env(),
+            )
+            .invalidity()
+        };
+        assert_eq!(invalidity("src", "new/dest"), None);
+        assert_eq!(invalidity("src/f", "new/dest/f"), None);
+        assert_eq!(invalidity("gone", "dest"), Some(Invalidity::SrcMissing));
+        assert_eq!(invalidity("src/f", "dest"), Some(Invalidity::KindsDiffer));
+        assert_eq!(invalidity("dest", "src/f"), Some(Invalidity::KindsDiffer));
     }
 
     #[test]
@@ -485,7 +446,6 @@ mod tests {
             mapping.invalidity(),
             Some(Invalidity::VarUnset(vec!["NOT_SET_ANYWHERE".to_string()]))
         );
-        assert!(!mapping.dest_creatable());
     }
 
     #[test]

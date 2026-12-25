@@ -47,7 +47,8 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 - **The mirror is not a git repository, or git is not installed** → no repository lines and no fallback; differences with no recorded base are unclassified.
 - **The state file is missing, unreadable or from before a file was copied by hand** → the affected rows read as unclassified or as a conflict. Neither is applied without a person choosing a direction.
-- **A mapping is invalid** → it is skipped here as everywhere; the Mappings view says why.
+- **One side of a mapping does not exist yet** → every file of the other side is a row, leaning toward the side that lacks it. Each direction is read when its own source exists.
+- **A mapping is invalid whichever way it is read** (an unset variable, nested paths) → it is skipped here as everywhere; the Mappings view says why.
 - **A mirror rooted at its repository** → git's own directory is never listed as drift.
 - **The remote cannot be reached on a fetch** → the read carries on with what the last fetch knew.
 - **`history.json` is missing, unreadable or cannot be written** → the history is walked as if nothing were remembered; the answers are the same.

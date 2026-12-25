@@ -1,7 +1,8 @@
 # Running dotsync from the command line
 
 `push` and `pull` preview by default: no file is written until you pass `--apply` (`-a`), or confirm an apply in the [cockpit](cockpit.md).
-`--create-dest` creates missing destination directories even in a preview, and `watch` copies changes as they happen, with no preview.
+`watch` copies changes as they happen, with no preview.
+A destination folder that does not exist yet is created by the apply, and the preview lists what goes in it.
 
 ## Commands
 
@@ -37,8 +38,7 @@ dotsync diff '*.lua'                    # only the Lua files
 | --- | --- |
 | `-a, --apply` | Apply; without it the command previews. |
 | `--dry-run` | Preview explicitly; wins over `--apply`. |
-| `-y, --yes` | Skip the confirmation and the create-destination prompts. |
-| `--create-dest` | Create missing destination directories, in a preview too. |
+| `-y, --yes` | Skip the confirmation. |
 | `--force-hooks` | Run hooks even when no file changed. |
 | `--fetch` | Ask the mirror's git remote first, so "behind" is true as of now. |
 | `-c, --config PATH` | Use another configuration file. |
@@ -54,12 +54,10 @@ dotsync diff '*.lua'                    # only the Lua files
 | `--only-config`, `--only-mappings` | Just that section. |
 | `--diff-content` | A unified diff of each modified file after the differences. |
 
-The flags `--only-diff`, `--trace`, `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff` are accepted and do nothing, for scripts written for earlier versions; the differences alone are already the default.
-
 ## Scripts and unattended runs
 
 ```sh
-dotsync pull --apply --yes --create-dest --quiet
+dotsync pull --apply --yes --quiet
 ```
 
 The cockpit never opens, and plain lines are printed instead, when:
@@ -73,7 +71,7 @@ The cockpit never opens, and plain lines are printed instead, when:
 ## Watching
 
 `dotsync watch` watches the source side of every valid `[[sync.*]]` and `[[push.mappings]]` mapping plus any `[[watch.mappings]]`, including new subdirectories, and copies each change to the mirror.
-It honours `--create-dest` at start-up but never prompts.
+It never prompts.
 
 On a terminal it is a screen of events, newest first, beside the mappings it listens to; `q` or `ctrl+c` stops it and prints one line of what it did, then any errors.
 A pipe, `--quiet` or `--no-tui` gets a plain stream.

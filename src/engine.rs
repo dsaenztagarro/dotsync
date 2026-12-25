@@ -5,6 +5,7 @@
 //! computes and renders nothing.
 
 use std::collections::HashSet;
+use std::fs;
 use std::io;
 
 use crate::fsutil::{self, Walk, exists, files_differ, is_dir, is_file};
@@ -95,15 +96,20 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
         source_index.insert(path.to_string());
         let rel = rel_path(src, path);
         let dest_path = paths::join(dest, &rel);
-        if !exists(&dest_path) {
+        if let (Ok(from), Ok(to)) = (fs::read_link(path), fs::read_link(&dest_path)) {
+            // Two links are compared as links, wherever they lead.
+            if from != to {
+                found.push((Kind::Modified, rel, false));
+            }
+        } else if !exists(&dest_path) {
             found.push((Kind::Added, rel, is_dir(path)));
-        } else if is_file(path) && is_file(&dest_path) && files_differ(path, &dest_path)? {
+        } else if is_file(path) && (!is_file(&dest_path) || files_differ(path, &dest_path)?) {
             found.push((Kind::Modified, rel, false));
         }
         Ok(Walk::Continue)
     })?;
 
-    if mapping.force() {
+    if mapping.force() && exists(dest) {
         fsutil::walk(dest, &mut |path, directory| {
             let rel = rel_path(dest, path);
             if rel.is_empty() {
@@ -177,7 +183,6 @@ mod tests {
     use super::*;
     use crate::mapping::Attributes;
     use crate::paths::Env;
-    use std::fs;
 
     struct Tree {
         _dir: tempfile::TempDir,

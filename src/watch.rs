@@ -2,7 +2,6 @@
 //! moment it changes, until interrupted. It never asks a question, and a
 //! removal is reported, never propagated.
 
-use std::io::BufRead;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,36 +132,17 @@ impl Listening {
 /// The plain stream's line for one report.
 fn say(log: &mut Logger, happened: &Happened) {
     match happened {
-        Happened::Copied { src, dest } => log.info(
-            &format!(
-                "Copied file: {} → {}",
-                paths::colorize_env_vars(src),
-                paths::colorize_env_vars(dest)
-            ),
-            "",
-        ),
+        Happened::Copied { src, dest } => log.info(&format!("Copied file: {} → {}", src, dest), ""),
         Happened::CopyFailed { cause, .. } => log.error(&format!("Copy failed: {cause}")),
         Happened::Removed { path, .. } => log.info(&format!("File removed: {path}"), ""),
         Happened::WatchError { cause } => log.error(&format!("Watch error: {cause}")),
     }
 }
 
-pub fn watch(
-    config: &Config,
-    log: &mut Logger,
-    icons: &Icons,
-    options: &Options,
-    stdin: &mut dyn BufRead,
-) -> Result<()> {
-    let options = Options {
-        non_interactive: true,
-        ..options.clone()
-    };
+pub fn watch(config: &Config, log: &mut Logger, icons: &Icons, options: &Options) -> Result<()> {
     let mappings = config.mappings();
-    let sections = Sections::of(&options);
+    let sections = Sections::of(options);
 
-    let created = run::ensure_destinations(&mappings, &options, log, stdin);
-    run::show_created(log, &created);
     if sections.legend {
         run::show_mappings_legend(log, icons);
     }
@@ -219,7 +199,7 @@ fn changed(targets: &[Target], path: &str, state: &mut SyncState) -> Vec<Happene
         if is_file(one.dest()) && !files_differ(one.src(), one.dest()).unwrap_or(true) {
             continue;
         }
-        match transfer::run(&one, None) {
+        match transfer::copy_file(one.src(), one.dest()) {
             Ok(()) => {
                 happened.push(Happened::Copied {
                     src: one.original_src().to_string(),

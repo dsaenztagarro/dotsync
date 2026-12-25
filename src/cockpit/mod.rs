@@ -187,8 +187,6 @@ pub struct Session {
     pub options: Options,
     pub filter: Filter,
     pub palette: Palette,
-    /// Destinations `--create-dest` created before the first snapshot.
-    pub created: Vec<String>,
 }
 
 impl Session {
@@ -305,7 +303,6 @@ impl Session {
             options.push(pair("includes", paths::tilde(include, env)));
         }
         options.push(pair("force hooks", word(self.options.force_hooks)));
-        options.push(pair("create dest", word(self.options.create_dest)));
         options.push(pair("glyphs", self.palette.glyph_set().word().to_string()));
         options.push(pair("colour", self.palette.depth().word().to_string()));
         options.push(pair("backups", paths::tilde(&config.backups_root(), env)));
@@ -363,16 +360,6 @@ impl Session {
                 rows: hooks
                     .into_iter()
                     .map(|hook| (String::new(), hook))
-                    .collect(),
-            });
-        }
-        if !self.created.is_empty() {
-            sections.push(Section {
-                heading: "NOTICES",
-                rows: self
-                    .created
-                    .iter()
-                    .map(|dest| ("created".to_string(), dest.clone()))
                     .collect(),
             });
         }

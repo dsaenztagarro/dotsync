@@ -6,6 +6,11 @@
 # behind (path + type + mode + content hash + symlink target). Any difference
 # is a parity regression of the plain line output or of what a run writes.
 #
+# Two departures are deliberate (ADR 0015) and are written out of the oracle's
+# output, each by its exact shape: the colour codes it puts around variable
+# names whatever the terminal, and the backup it announces when a pull
+# overwrites nothing, in the scenarios marked `overwrites-nothing`.
+#
 # This is a LOCAL tool, not part of the gate: it needs an oracle binary.
 #
 # Usage:  DOTSYNC_ORACLE=/path/to/older/dotsync script/parity.sh
@@ -51,6 +56,22 @@ snapshot() {
 PASS=0
 FAIL=0
 
+# departures <kind> <file>: the oracle's output less the deliberate departures.
+# An `overwrites-nothing` scenario must hold the announcement it drops.
+departures() {
+  local esc=$'\033'
+  sed "s/$esc\[38;5;104m\(\$[A-Za-z0-9_]*\)$esc\[0m/\1/g" "$2" >"$2.plain"
+  if [ "$1" = overwrites-nothing ]; then
+    grep -q '^Backup created:$' "$2.plain" || { echo "the oracle announced no backup"; return; }
+    sed '/^Backup created:$/,/backups\/<stamp>$/d' "$2.plain"
+  else
+    cat "$2.plain"
+  fi
+}
+
+# overwrites_nothing <name> <setup-fn> <args...>: a pull of new files alone.
+overwrites_nothing() { KIND=overwrites-nothing scenario "$@"; }
+
 # scenario <name> <setup-fn> <args...>: one invocation, compared on output
 # and on the trees it leaves.
 scenario() {
@@ -62,7 +83,7 @@ scenario() {
   "$setup" "$ndir"
   run_engine "$ORACLE" "$odir" "$@" >"$WORK/$name.oracle.out"
   run_engine "$NEW" "$ndir" "$@" >"$WORK/$name.new.out"
-  if diff "$WORK/$name.oracle.out" "$WORK/$name.new.out" >"$WORK/$name.diff" &&
+  if diff <(departures "${KIND:-same}" "$WORK/$name.oracle.out") "$WORK/$name.new.out" >"$WORK/$name.diff" &&
      diff <(snapshot "$odir") <(snapshot "$ndir") >>"$WORK/$name.diff"; then
     printf '  PASS  %s\n' "$name"
     PASS=$((PASS + 1))
@@ -165,10 +186,10 @@ TOML
 
 echo "dotsync parity: oracle ($("$ORACLE" --version 2>&1 | head -1)) vs this checkout"
 scenario force setup_force pull --apply --yes
-scenario only setup_only pull --apply --yes
-scenario ignore setup_ignore pull --apply --yes
-scenario symlink setup_symlink pull --apply --yes
-scenario glob setup_glob pull --apply --yes
+overwrites_nothing only setup_only pull --apply --yes
+overwrites_nothing ignore setup_ignore pull --apply --yes
+overwrites_nothing symlink setup_symlink pull --apply --yes
+overwrites_nothing glob setup_glob pull --apply --yes
 scenario force-preview setup_force pull -v
 scenario sync-status setup_sync status
 scenario sync-diff setup_sync diff --legend --show-env --show-options

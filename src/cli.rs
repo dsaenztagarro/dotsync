@@ -18,7 +18,7 @@ use crate::outcome::Outcome;
 use crate::paths::{self, Env};
 use crate::plan::Filter;
 use crate::render::{Colors, Logger};
-use crate::run::{self, Options, Run};
+use crate::run::{Options, Run};
 use crate::state::SyncState;
 use crate::ui::{self, Depth, GlyphSet, Palette, tokens};
 use crate::watch;
@@ -88,9 +88,6 @@ struct SyncArgs {
     /// Show all output sections
     #[arg(short, long)]
     verbose: bool,
-    /// Create missing destination directories
-    #[arg(long)]
-    create_dest: bool,
     /// Run hooks even when nothing changed
     #[arg(long)]
     force_hooks: bool,
@@ -106,9 +103,6 @@ struct SyncArgs {
     /// Show the resolved options
     #[arg(long)]
     show_options: bool,
-    /// Show only the differences section
-    #[arg(long)]
-    only_diff: bool,
     /// Show only config/options
     #[arg(long)]
     only_config: bool,
@@ -124,18 +118,6 @@ struct SyncArgs {
     /// Print classic line output instead of the interactive screen
     #[arg(long)]
     no_tui: bool,
-    #[arg(long, hide = true)]
-    trace: bool,
-    #[arg(long, hide = true)]
-    no_legend: bool,
-    #[arg(long, hide = true)]
-    no_config: bool,
-    #[arg(long, hide = true)]
-    no_mappings: bool,
-    #[arg(long, hide = true)]
-    no_diff_legend: bool,
-    #[arg(long, hide = true)]
-    no_diff: bool,
 }
 
 #[derive(Args)]
@@ -233,7 +215,6 @@ fn options(command: &str, args: &SyncArgs) -> Options {
         yes: args.yes,
         quiet: args.quiet,
         verbose: args.verbose,
-        create_dest: args.create_dest,
         force_hooks: args.force_hooks,
         legend: args.legend,
         show_mappings: args.show_mappings,
@@ -242,7 +223,6 @@ fn options(command: &str, args: &SyncArgs) -> Options {
         only_config: args.only_config,
         only_mappings: args.only_mappings,
         diff_content: args.diff_content,
-        non_interactive: false,
     }
 }
 
@@ -303,13 +283,6 @@ fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
     let glyphs = GlyphSet::load(config.raw());
 
     if cockpit {
-        let mut sink = io::sink();
-        let created = run::ensure_destinations(
-            &config.mappings(),
-            &options,
-            &mut Logger::new(&mut sink, false),
-            &mut io::empty(),
-        );
         let session = Session {
             palette: palette_for(Some(&config), env, true),
             config,
@@ -317,7 +290,6 @@ fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
             direction,
             options,
             filter,
-            created,
         };
         return match cockpit::term::run(session, args.fetch) {
             Ok(line) => {
@@ -372,16 +344,6 @@ fn watch_verb(args: &SyncArgs, env: &Env) -> i32 {
             args.no_tui,
         );
     if screen {
-        let mut sink = io::sink();
-        run::ensure_destinations(
-            &config.mappings(),
-            &Options {
-                non_interactive: true,
-                ..options("watch", args)
-            },
-            &mut Logger::new(&mut sink, false),
-            &mut io::empty(),
-        );
         let palette = palette_for(Some(&config), env, true);
         return match cockpit::watch::run(&config, &palette) {
             Ok(lines) => {
@@ -397,13 +359,7 @@ fn watch_verb(args: &SyncArgs, env: &Env) -> i32 {
     let mut out = stdout.lock();
     let mut log = Logger::new(&mut out, colour_on(env, io::stdout().is_terminal()));
     let icons = ui::icons(GlyphSet::load(config.raw()), config.raw());
-    let result = watch::watch(
-        &config,
-        &mut log,
-        &icons,
-        &options("watch", args),
-        &mut io::stdin().lock(),
-    );
+    let result = watch::watch(&config, &mut log, &icons, &options("watch", args));
     match result {
         Ok(()) => EXIT_OK,
         Err(error) => fail(error),
@@ -796,15 +752,8 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_wins_over_apply_and_the_deprecated_flags_are_still_accepted() {
-        let cli = Cli::parse_from([
-            "dotsync",
-            "pull",
-            "--apply",
-            "--dry-run",
-            "--no-legend",
-            "nvim",
-        ]);
+    fn a_dry_run_wins_over_apply() {
+        let cli = Cli::parse_from(["dotsync", "pull", "--apply", "--dry-run", "nvim"]);
         let Command::Pull(args) = cli.command else {
             panic!("pull");
         };

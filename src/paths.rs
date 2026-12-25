@@ -162,21 +162,6 @@ pub fn unset_vars(path: &str, env: &Env) -> Vec<String> {
         .collect()
 }
 
-/// Each `$NAME` wrapped in the classic renderer's 256-colour escape.
-pub fn colorize_env_vars(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut last = 0;
-    for (start, end) in env_var_spans(path) {
-        out.push_str(&path[last..start]);
-        out.push_str("\x1b[38;5;104m");
-        out.push_str(&path[start..end]);
-        out.push_str("\x1b[0m");
-        last = end;
-    }
-    out.push_str(&path[last..]);
-    out
-}
-
 /// Lexical cleaning: `.` and empty components dropped, `..` resolved, no
 /// trailing separator. Symlinks are never resolved.
 pub fn clean(path: &str) -> String {
@@ -347,11 +332,6 @@ mod tests {
         assert!(is_parent_or_same("/a/b", "/a/b"));
         assert!(is_parent_or_same("/a/b", "/a/b/c"));
         assert!(!is_parent_or_same("/a/b", "/a/bc"));
-    }
-
-    #[test]
-    fn only_the_variable_segments_are_colourised() {
-        assert_eq!(colorize_env_vars("$A/b"), "\x1b[38;5;104m$A\x1b[0m/b");
     }
 
     #[test]

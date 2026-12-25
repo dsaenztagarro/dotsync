@@ -234,12 +234,15 @@ pub fn read(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift
     let mut unsettled: Vec<(String, Vec<(usize, String)>)> = Vec::new();
 
     for (at, mapping) in mappings.iter().enumerate() {
-        if !mapping.valid() {
-            continue;
-        }
         let root = found.of(mapping.dest());
         let local_display = |rel: &str| paths::join(mapping.original_src(), rel);
-        for change in engine::diff(mapping)?.changes {
+        // One side may be missing whole, so each direction answers for itself.
+        let sent = if mapping.valid() {
+            engine::diff(mapping)?.changes
+        } else {
+            Vec::new()
+        };
+        for change in sent {
             if change.directory || change.kind == Kind::Removed || in_git_dir(&change.rel) {
                 continue;
             }
