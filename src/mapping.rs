@@ -251,9 +251,18 @@ impl Mapping {
     }
 
     /// A raw prefix test, as the Ruby original's is: an entry `/a/foo` also
-    /// ignores `/a/foobar`. The boundary-aware filter is the diff engine's.
+    /// ignores `/a/foobar`. The diff engine filters with `ignored`.
     pub fn ignore(&self, path: &str) -> bool {
         self.ignores.iter().any(|ignore| path.starts_with(ignore))
+    }
+
+    /// Boundary-aware, unlike `ignore`: an entry, however it is written,
+    /// ignores itself and what is inside it, never a sibling that shares its
+    /// prefix.
+    pub fn ignored(&self, path: &str) -> bool {
+        self.ignores
+            .iter()
+            .any(|ignore| paths::is_parent_or_same(ignore, path))
     }
 
     pub fn skip(&self, path: &str) -> bool {

@@ -641,3 +641,24 @@ fn a_symlink_is_a_change_when_its_target_moved_and_none_once_applied_even_if_it_
     assert_eq!(target.to_str(), Some("new"));
     assert!(world.stdout(&["push"]).contains("No differences"));
 }
+
+#[test]
+fn an_ignore_entry_written_as_a_folder_or_from_the_root_keeps_its_files_out_of_every_run() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nignore = [\"secret/\", \"./tok\", \"cache\"]\n",
+    );
+    for file in ["secret/key", "tok", "cache/x", "cachet"] {
+        world.write(&format!("local/{file}"), "x");
+    }
+    assert_eq!(
+        world.stdout(&["push"]),
+        "Differences:\n+ $ROOT/mirror/cachet\n\n"
+    );
+    let narrowed = world.stdout(&["push", "secret/key", "--apply", "--yes"]);
+    assert!(narrowed.contains("No differences"), "{narrowed}");
+    world.run(&["push", "--apply", "--yes"]);
+    assert!(world.exists("mirror/cachet"));
+    for kept in ["secret", "tok", "cache"] {
+        assert!(!world.exists(&format!("mirror/{kept}")), "{kept}");
+    }
+}

@@ -126,10 +126,9 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
         })?;
     }
 
-    let ignores = mapping.original_ignores();
     let mut changes: Vec<Change> = found
         .into_iter()
-        .filter(|(_, rel, _)| !ignored(rel, ignores))
+        .filter(|(_, rel, _)| !mapping.ignored(&paths::join(dest, rel)))
         .map(|(kind, rel, directory)| Change {
             kind,
             display: paths::join(mapping.original_dest(), &rel),
@@ -168,14 +167,6 @@ fn rel_path(base: &str, path: &str) -> String {
         .unwrap_or(path)
         .trim_start_matches('/')
         .to_string()
-}
-
-/// Boundary-aware, unlike `Mapping::ignore`: an entry ignores itself and what
-/// is inside it, never a sibling that shares its prefix.
-fn ignored(rel: &str, ignores: &[String]) -> bool {
-    ignores
-        .iter()
-        .any(|ignore| rel == ignore || rel.starts_with(&format!("{ignore}/")))
 }
 
 #[cfg(test)]
