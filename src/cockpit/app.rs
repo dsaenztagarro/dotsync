@@ -153,6 +153,9 @@ pub struct App {
     /// A read is in flight: the views show that, never the last read's rows
     /// as though they were current.
     pub loading: bool,
+    /// Which frame a read in flight draws. The terminal loop advances it, so
+    /// drawing stays a function of this state.
+    pub tick: usize,
     /// The last read failed, with why and the key that tries again. The
     /// views show this instead of rows, never an empty list.
     pub failure: Option<PanelFailure>,
@@ -215,6 +218,7 @@ impl App {
             preview: true,
             notification: None,
             loading: false,
+            tick: 0,
             failure: None,
             notified: 0,
             applied: Vec::new(),
@@ -240,7 +244,11 @@ impl App {
     }
 
     pub fn notify(&mut self, level: Level, text: impl Into<String>) {
-        self.notification = Some(Notification::new(level, text));
+        self.show(Notification::new(level, text));
+    }
+
+    pub fn show(&mut self, notification: Notification) {
+        self.notification = Some(notification);
         self.notified += 1;
     }
 
@@ -570,6 +578,24 @@ impl App {
         self.asked.is_some()
     }
 
+    /// Ticks the row under the cursor, or unticks it; false for a row that
+    /// cannot be ticked.
+    fn toggle_tick(&mut self) -> bool {
+        let Some(path) = self.tick_key() else {
+            return false;
+        };
+        if !self.ticked.remove(&path) {
+            self.ticked.insert(path);
+        }
+        true
+    }
+
+    /// Whether the row under the cursor is ticked; `None` for a row that
+    /// cannot be.
+    pub fn cursor_ticked(&self) -> Option<bool> {
+        self.tick_key().map(|path| self.ticked.contains(&path))
+    }
+
     fn tick_key(&self) -> Option<String> {
         match self.selected() {
             Selected::Change(row) => Some(row.change.dest.clone()),
@@ -617,12 +643,11 @@ impl App {
             .filter(|request| !request.rows.is_empty())
             .collect();
         if requests.is_empty() {
-            let why = if skipped > 0 {
-                "no lean here — choose p or l"
+            self.show(if skipped > 0 {
+                Notification::refusal("no lean here", "choose p or l")
             } else {
-                "nothing to apply here"
-            };
-            self.notify(Level::Info, why);
+                Notification::new(Level::Info, "nothing to apply here")
+            });
             return;
         }
         let mut sentence = requests
@@ -761,7 +786,13 @@ impl App {
                 }
                 KeyCode::Char('j') | KeyCode::Down => self.scroll_to(scroll + 1),
                 KeyCode::Char('k') | KeyCode::Up => self.scroll_to(scroll - 1),
-                KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_to(scroll + 15),
+                KeyCode::PageDown => self.scroll_to(scroll + 15),
+                KeyCode::Char(' ') => {
+                    if self.toggle_tick() {
+                        self.move_cursor(self.cursor() as isize + 1);
+                        self.scroll_to(0);
+                    }
+                }
                 KeyCode::PageUp => self.scroll_to(scroll - 15),
                 KeyCode::Char('g') => self.scroll_to(0),
                 KeyCode::Char('G') => self.scroll_to(isize::MAX),
@@ -822,10 +853,7 @@ impl App {
                 }
             }
             KeyCode::Char(' ') => {
-                if let Some(path) = self.tick_key() {
-                    if !self.ticked.remove(&path) {
-                        self.ticked.insert(path);
-                    }
+                if self.toggle_tick() {
                     self.move_cursor(cursor + 1);
                 }
             }
@@ -858,8 +886,8 @@ impl App {
         }
     }
 
-    /// The keys the footer names for the view and mode in force, at most six,
-    /// motion first and the key list last; neither of those ever leaves.
+    /// The keys the footer names for the view and mode in force, at most six
+    /// and the key list last; motion and the key list never leave.
     pub fn hints(&self) -> Vec<Hint<'static>> {
         const MOVE: Hint = Hint::fixed("j/k", "move");
         const KEYS: Hint = Hint::fixed("?", "keys");
@@ -874,9 +902,17 @@ impl App {
             (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
             (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
             (Mode::Done(_), _) => vec![Hint::fixed("esc", "back")],
-            (Mode::Describe { .. }, _) => vec![
+            (Mode::Describe { .. }, Tab::Changes | Tab::Drift) => vec![
+                Hint::ranked("space", "tick", "tick", 4),
+                Hint::ranked("J/K", "file", "file", 3),
                 Hint::fixed("j/k", "scroll"),
-                Hint::fixed("esc", "back"),
+                Hint::ranked("esc", "back", "back", 2),
+                KEYS,
+            ],
+            (Mode::Describe { .. }, _) => vec![
+                Hint::ranked("J/K", "next", "next", 3),
+                Hint::fixed("j/k", "scroll"),
+                Hint::ranked("esc", "back", "back", 2),
                 KEYS,
             ],
             (Mode::List, Tab::Changes) => vec![
@@ -935,6 +971,7 @@ pub(crate) mod tests {
     use crate::run::Options;
     use crate::state::SyncState;
     use crate::ui::Palette;
+    use cli_ui::Tail;
     use std::fs;
 
     pub(crate) struct World {
@@ -1291,6 +1328,70 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn space_in_the_full_view_ticks_the_file_and_opens_the_next_one() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n ");
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert_eq!(app.cursor(), 1);
+        assert_eq!(app.ticked.len(), 1);
+        press(&mut app, "K ");
+        assert!(
+            app.ticked.is_empty(),
+            "space ticks and unticks, as in the list"
+        );
+    }
+
+    #[test]
+    fn space_in_the_full_view_of_a_row_that_cannot_be_ticked_does_nothing() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\t\n ");
+        assert_eq!(app.current(), Tab::Mappings);
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert!(app.ticked.is_empty());
+    }
+
+    #[test]
+    fn the_full_views_footer_names_tick_and_the_next_file() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n");
+        let named = |app: &App| -> Vec<(&str, &str)> {
+            app.hints()
+                .iter()
+                .map(|hint| (hint.key, hint.label))
+                .collect()
+        };
+        assert_eq!(
+            named(&app),
+            [
+                ("space", "tick"),
+                ("J/K", "file"),
+                ("j/k", "scroll"),
+                ("esc", "back"),
+                ("?", "keys")
+            ]
+        );
+        press(&mut app, "\x1b\t\n");
+        assert_eq!(app.current(), Tab::Mappings);
+        assert_eq!(
+            named(&app),
+            [
+                ("J/K", "next"),
+                ("j/k", "scroll"),
+                ("esc", "back"),
+                ("?", "keys")
+            ]
+        );
+    }
+
+    #[test]
     fn a_content_difference_is_asked_for_once_and_kept_until_the_next_snapshot() {
         let world = World::new();
         world.write("local/f", "one\n");
@@ -1390,9 +1491,25 @@ pub(crate) mod tests {
         press(&mut status, "a");
         press(&mut status, "\x1b");
         press(&mut push, "Gan");
-        for app in [&push, &status] {
-            let text = &app.notification.as_ref().expect("a refusal is said").text;
-            assert!(text.chars().count() <= 36, "{text}");
+        let leanless = World::new();
+        leanless.write("local/both", "1");
+        leanless.write("mirror/both", "2");
+        let (_, mut no_lean) = leanless.app("status");
+        press(&mut no_lean, "a");
+        assert_eq!(
+            no_lean
+                .notification
+                .as_ref()
+                .and_then(|said| said.tail.clone()),
+            Some(Tail::NextStep("choose p or l".to_string()))
+        );
+        for app in [&push, &status, &no_lean] {
+            let said = app.notification.as_ref().expect("a refusal is said");
+            let whole = match &said.tail {
+                Some(Tail::Cause(tail) | Tail::NextStep(tail)) => format!("{} - {tail}", said.text),
+                None => said.text.clone(),
+            };
+            assert!(whole.chars().count() <= 36, "{whole}");
         }
     }
 

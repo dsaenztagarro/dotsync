@@ -1,10 +1,16 @@
 dotsync  ›  diff                  2 added · 5 modified · 4 removed · � 1 invalid
 ┌ 11 changes · CHANGES · mappings · config ────────────────────────────────────┐
+│  [ ]   $MIRROR/bin/old-backup                                               │
 │  [ ]   $MIRROR/config/nvim/lua/plugins/telescope.lua                        │
 │  [ ]   $MIRROR/config/nvim/init.lua                                         │
 │  [ ]   $MIRROR/config/postgresql/pg.conf                                    │
 │▌ [ ]   $MIRROR/config/tmux/tmux.conf                                        │
-│  row 5 of 11                                                                 │
+│  [ ]   $MIRROR/data/fonts/Inter.ttf                                         │
+│  [ ]   $MIRROR/home/.zshrc                                                  │
+│  [ ]   $MIRROR/bin/git-wip                                                  │
+│  [ ]   $MIRROR/bin/tm                                                       │
+│  [ ]   $MIRROR/config/nvim/lua/plugins/lsp.lua                              │
+│  [ ]   $MIRROR/config/nvim/lua/plugins/oil.lua                              │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ detail · d closes ───────────────────────────────────────────────────────────┐
 │path     $MIRROR/config/tmux/tmux.conf                                        │
@@ -20,11 +26,5 @@ dotsync  ›  diff                  2 added · 5 modified · 4 removed · � 1 
 │          set -g mouse on                                                     │
 │         +3 hunks · enter                                                     │
 └──────────────────────────────────────────────────────────────────────────────┘
-
-
-
-
-
-
 
  j/k  move  ·   space  tick  ·   a  apply  ·   /  filter  ·   ?  keys

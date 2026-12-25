@@ -18,16 +18,7 @@ dotsync  ›  pull                                         5 added · 4 modified
 │        �    config           gh                                                             ·       │
 │            config           karabiner                                                      ·       │
 │             config           direnv                                                         ·       │
-│             config           yazi                                                           ·       │
-│             home             .zshrc                                                         1      │
-│             home             .zprofile                                                      ·       │
-│             home             .editorconfig                                                  ·       │
-│             home             .curlrc                                                        ·       │
-│             home             .hushlogin                                                     ·       │
-│            data             fonts                                                          ·       │
-│             data             atuin                                                          ·       │
-│        �    cache            zsh/completions                                                ·       │
-│             HOMEBREW_PREFIX  etc/dnsmasq.conf                                               ·       │
+│  row 1 of 27                                                                                        │
 └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ detail · d closes ──────────────────────────────────────────────────────────────────────────────────┐
 │src      /Users/you/Code/dotfiles/config/nvim                                                        │
@@ -39,6 +30,15 @@ dotsync  ›  pull                                         5 added · 4 modified
 │         � luac -p {files}                                                                           │
 │changes  2 1 1                                                                                    │
 └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+
+
+
+
+
+
+
+
 
 
  j/k  move  ·   /  filter  ·   d  detail  ·   tab  switch  ·   q  quit  ·   ?  keys

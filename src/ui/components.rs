@@ -11,7 +11,7 @@ use crate::engine::Kind;
 use crate::paths;
 use crate::textdiff;
 
-use super::{GlyphSet, Palette, tokens};
+use super::{Palette, tokens};
 
 /// The cells `text` takes on screen.
 pub fn width(text: &str) -> usize {
@@ -238,16 +238,6 @@ pub fn scope_label(src: &str, dest: &str) -> Scope {
     }
 }
 
-/// A lasting condition about what a region shows: one line, the warning glyph
-/// and the sentence. It is never a tile, because a tile expires and the
-/// condition does not.
-pub fn caveat(text: &str, palette: &Palette) -> Line<'static> {
-    Line::from(Span::styled(
-        format!("{} {text}", palette.glyph(tokens::GLYPH_LEVEL_WARN)),
-        palette.warning(),
-    ))
-}
-
 /// One line of a content diff: its sign is the first cell, so an added line
 /// and a removed one differ without colour.
 pub fn diff_line(line: &textdiff::Line, palette: &Palette) -> Line<'static> {
@@ -266,19 +256,21 @@ pub fn lean_word(lean: Lean, palette: &Palette) -> Span<'static> {
     Span::styled(format!("{:<8}", lean.word()), palette.lean(lean))
 }
 
-/// Whether a row is ticked for the next apply.
+/// Whether a row is ticked for the next apply: the check decision in one
+/// cell, inside the brackets that keep both states the same width.
 pub fn tick(ticked: bool, palette: &Palette) -> Span<'static> {
-    match (ticked, palette.glyph_set()) {
-        (false, _) => Span::styled("[ ]", palette.muted()),
-        (true, GlyphSet::Ascii) => Span::styled("[x]", palette.emphasis()),
-        (true, _) => Span::styled("[✓]", palette.emphasis()),
-    }
+    let (glyph, style) = if ticked {
+        (tokens::GLYPH_CHECK_ON, palette.emphasis())
+    } else {
+        (tokens::GLYPH_CHECK_OFF, palette.muted())
+    };
+    Span::styled(format!("[{}]", palette.glyph(glyph)), style)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{Depth, INVENTORY};
+    use crate::ui::{Depth, GlyphSet, INVENTORY};
     use ratatui::style::Color;
     use toml::Table;
 
@@ -452,16 +444,6 @@ mod tests {
     }
 
     #[test]
-    fn caveat_is_one_line_led_by_the_warning_glyph_in_the_warning_colour() {
-        let line = caveat("dotfiles is 3 commits behind", &indexed(""));
-        assert_eq!(line.spans[0].content, "! dotfiles is 3 commits behind");
-        assert_eq!(
-            line.spans[0].style.fg,
-            Some(Color::Indexed(tokens::WARNING.indexed))
-        );
-    }
-
-    #[test]
     fn diff_line_leads_with_its_sign_so_colour_is_never_the_only_carrier() {
         let palette = Palette::plain();
         let added = diff_line(&textdiff::Line::Added("x".into()), &palette);
@@ -482,10 +464,22 @@ mod tests {
     }
 
     #[test]
-    fn tick_reads_without_colour_and_in_plain_characters() {
-        assert_eq!(tick(false, &Palette::plain()).content, "[ ]");
+    fn tick_is_its_check_decision_in_brackets_and_one_width_in_every_glyph_set() {
+        for set in [GlyphSet::Ascii, GlyphSet::Unicode, GlyphSet::Nerd] {
+            let palette = Palette::new(Depth::Plain, set, &Table::new());
+            let (on, off) = (tick(true, &palette), tick(false, &palette));
+            assert_eq!(
+                on.content,
+                format!("[{}]", set.draw(tokens::GLYPH_CHECK_ON))
+            );
+            assert_eq!(
+                off.content,
+                format!("[{}]", set.draw(tokens::GLYPH_CHECK_OFF))
+            );
+            assert_ne!(on.content, off.content);
+            assert_eq!((width(&on.content), width(&off.content)), (3, 3));
+        }
         assert_eq!(tick(true, &Palette::plain()).content, "[x]");
-        let unicode = Palette::new(Depth::Plain, GlyphSet::Unicode, &Table::new());
-        assert_eq!(tick(true, &unicode).content, "[✓]");
+        assert_eq!(tick(false, &Palette::plain()).content, "[-]");
     }
 }

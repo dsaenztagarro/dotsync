@@ -214,6 +214,62 @@ pub const GLYPH_STATUS_FOCUS: Glyph = Glyph {
     ascii: "#",
 };
 
+/// U+F0374, U+2014, or `-`.
+pub const GLYPH_PUNCT_DASH: Glyph = Glyph {
+    name: "punct-dash",
+    nerd: "\u{f0374}",
+    unicode: "\u{2014}",
+    ascii: "-",
+};
+
+/// U+F01D8, U+2026, or `.`.
+pub const GLYPH_PUNCT_ELLIPSIS: Glyph = Glyph {
+    name: "punct-ellipsis",
+    nerd: "\u{f01d8}",
+    unicode: "\u{2026}",
+    ascii: ".",
+};
+
+/// U+F0311, U+21B5, or `>`.
+pub const GLYPH_KEY_ENTER: Glyph = Glyph {
+    name: "key-enter",
+    nerd: "\u{f0311}",
+    unicode: "\u{21b5}",
+    ascii: ">",
+};
+
+/// U+F1050, U+23B5, or `_`.
+pub const GLYPH_KEY_SPACE: Glyph = Glyph {
+    name: "key-space",
+    nerd: "\u{f1050}",
+    unicode: "\u{23b5}",
+    ascii: "_",
+};
+
+/// U+F0132, U+2611, or `x`.
+pub const GLYPH_CHECK_ON: Glyph = Glyph {
+    name: "check-on",
+    nerd: "\u{f0132}",
+    unicode: "\u{2611}",
+    ascii: "x",
+};
+
+/// U+F0131, U+2610, or `-`.
+pub const GLYPH_CHECK_OFF: Glyph = Glyph {
+    name: "check-off",
+    nerd: "\u{f0131}",
+    unicode: "\u{2610}",
+    ascii: "-",
+};
+
+/// U+F0A9E U+F0A9F U+F0AA0 U+F0AA1 U+F0AA2 U+F0AA3 U+F0AA4 U+F0AA5, U+280B U+2819 U+2839 U+2838 U+283C U+2834 U+2826 U+2827 U+2807 U+280F, or `|/-\`.
+pub const GLYPH_SPINNER: Glyph = Glyph {
+    name: "spinner",
+    nerd: "\u{f0a9e}\u{f0a9f}\u{f0aa0}\u{f0aa1}\u{f0aa2}\u{f0aa3}\u{f0aa4}\u{f0aa5}",
+    unicode: "\u{280b}\u{2819}\u{2839}\u{2838}\u{283c}\u{2834}\u{2826}\u{2827}\u{2807}\u{280f}",
+    ascii: "|/-\\",
+};
+
 /// U+EA60, U+002B, or `+`.
 pub const GLYPH_CHANGE_ADDED: Glyph = Glyph {
     name: "change-added",
@@ -330,6 +386,90 @@ pub const ICON_NF_MD_CIRCLE_OUTLINE: Icon = Icon {
 pub const ICON_NF_MD_RHOMBUS: Icon = Icon {
     name: "nf-md-rhombus",
     nerd: "\u{f070b}",
+};
+
+/// U+F0374.
+pub const ICON_NF_MD_MINUS: Icon = Icon {
+    name: "nf-md-minus",
+    nerd: "\u{f0374}",
+};
+
+/// U+F01D8.
+pub const ICON_NF_MD_DOTS_HORIZONTAL: Icon = Icon {
+    name: "nf-md-dots_horizontal",
+    nerd: "\u{f01d8}",
+};
+
+/// U+F0311.
+pub const ICON_NF_MD_KEYBOARD_RETURN: Icon = Icon {
+    name: "nf-md-keyboard_return",
+    nerd: "\u{f0311}",
+};
+
+/// U+F1050.
+pub const ICON_NF_MD_KEYBOARD_SPACE: Icon = Icon {
+    name: "nf-md-keyboard_space",
+    nerd: "\u{f1050}",
+};
+
+/// U+F0132.
+pub const ICON_NF_MD_CHECKBOX_MARKED: Icon = Icon {
+    name: "nf-md-checkbox_marked",
+    nerd: "\u{f0132}",
+};
+
+/// U+F0131.
+pub const ICON_NF_MD_CHECKBOX_BLANK_OUTLINE: Icon = Icon {
+    name: "nf-md-checkbox_blank_outline",
+    nerd: "\u{f0131}",
+};
+
+/// U+F0A9E.
+pub const ICON_NF_MD_CIRCLE_SLICE_1: Icon = Icon {
+    name: "nf-md-circle_slice_1",
+    nerd: "\u{f0a9e}",
+};
+
+/// U+F0A9F.
+pub const ICON_NF_MD_CIRCLE_SLICE_2: Icon = Icon {
+    name: "nf-md-circle_slice_2",
+    nerd: "\u{f0a9f}",
+};
+
+/// U+F0AA0.
+pub const ICON_NF_MD_CIRCLE_SLICE_3: Icon = Icon {
+    name: "nf-md-circle_slice_3",
+    nerd: "\u{f0aa0}",
+};
+
+/// U+F0AA1.
+pub const ICON_NF_MD_CIRCLE_SLICE_4: Icon = Icon {
+    name: "nf-md-circle_slice_4",
+    nerd: "\u{f0aa1}",
+};
+
+/// U+F0AA2.
+pub const ICON_NF_MD_CIRCLE_SLICE_5: Icon = Icon {
+    name: "nf-md-circle_slice_5",
+    nerd: "\u{f0aa2}",
+};
+
+/// U+F0AA3.
+pub const ICON_NF_MD_CIRCLE_SLICE_6: Icon = Icon {
+    name: "nf-md-circle_slice_6",
+    nerd: "\u{f0aa3}",
+};
+
+/// U+F0AA4.
+pub const ICON_NF_MD_CIRCLE_SLICE_7: Icon = Icon {
+    name: "nf-md-circle_slice_7",
+    nerd: "\u{f0aa4}",
+};
+
+/// U+F0AA5.
+pub const ICON_NF_MD_CIRCLE_SLICE_8: Icon = Icon {
+    name: "nf-md-circle_slice_8",
+    nerd: "\u{f0aa5}",
 };
 
 /// U+EA60.
