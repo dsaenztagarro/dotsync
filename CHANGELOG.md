@@ -26,6 +26,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Removed
 
+- **Breaking: `diff` and `status` no longer take `--apply`, `--dry-run` or `--yes`, and `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`.** They accepted the others and ignored them.
+
 - **Breaking: the flags `--create-dest`, `--only-diff`, `--trace`, `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff`.** Passing one is an error. `--create-dest` is no longer needed, and the others did nothing ([#46](https://github.com/dsaenztagarro/dotsync/issues/46)).
 
 - **The question asked for each missing destination folder.** An apply creates what it needs, after the one confirmation.

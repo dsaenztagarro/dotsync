@@ -342,11 +342,19 @@ pub fn purge_old_backups(config: &Config) -> Vec<String> {
 }
 
 /// Records what each `only` mapping of a pull now holds, which is what a later
-/// pull finds its orphans against.
+/// pull finds its orphans against: a file an earlier pull put there and this
+/// one could not remove stays in it.
 pub fn record_manifests(mappings: &[&Mapping], manifests_root: &str) {
     for mapping in mappings {
         if let Some(manifest) = orphan_manifest(mapping, manifests_root) {
-            let _ = manifest.write(&dest_files_matching(mapping));
+            let mut files = dest_files_matching(mapping);
+            for file in manifest.read() {
+                let left = paths::join(mapping.dest(), &file);
+                if !files.contains(&file) && (is_file(&left) || is_symlink(&left)) {
+                    files.push(file);
+                }
+            }
+            let _ = manifest.write(&files);
         }
     }
 }

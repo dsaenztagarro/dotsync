@@ -75,12 +75,21 @@ pub fn walk(root: &str, visit: &mut dyn FnMut(&str, bool) -> io::Result<Walk>) -
     visit_tree(root, kind, visit)
 }
 
+fn special(kind: fs::FileType) -> bool {
+    !(kind.is_dir() || kind.is_file() || kind.is_symlink())
+}
+
+/// Whether `path` is a pipe, a socket or a device, which `walk` passes over.
+pub fn is_special(path: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| special(meta.file_type()))
+}
+
 fn visit_tree(
     path: &str,
     kind: fs::FileType,
     visit: &mut dyn FnMut(&str, bool) -> io::Result<Walk>,
 ) -> io::Result<()> {
-    if !(kind.is_dir() || kind.is_file() || kind.is_symlink()) {
+    if special(kind) {
         return Ok(());
     }
     let is_directory = kind.is_dir();

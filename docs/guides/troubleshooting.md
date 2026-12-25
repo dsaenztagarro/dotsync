@@ -31,27 +31,32 @@ A variable nothing defines also makes its mappings invalid; define it under [`[v
 
 ## Restoring from a backup
 
-A backup holds each file and symlink at its real path, the folders above it spelled without links: with `~/.config` a link to `~/dots/config`, what was at `~/.config/nvim/init.lua` is under `dots/config`. Restoring entry by entry puts each one back, first deleting any link or file that now stands in its place or on the way to it. In one shell, pick a backup and define the two steps:
+A backup holds each file and symlink at its real path, the folders above it spelled without links: with `~/.config` a link to `~/dots/config`, what was at `~/.config/nvim/init.lua` is under `dots/config`. Restoring entry by entry puts each one back, first deleting any link or file that now stands in its place or on the way to it. In one shell, name the backup and define the two steps:
 
 ```sh
-cd ~/.local/share/dotsync/backups/YYYYMMDDHHMMSS
+backup=~/.local/share/dotsync/backups/YYYYMMDDHHMMSS
 clear_way() { [ "$1" = / ] && return; clear_way "$(dirname "$1")"; if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; fi; }
-restore() { [ -L ".$1" ] || [ -f ".$1" ] || { echo "not in this backup: $1" >&2; return 1; }; clear_way "$1" && mkdir -p "$(dirname "$1")" && cp -PRp ".$1" "$1"; }
+restore() {
+  [ -n "$backup" ] && { [ -L "$backup$1" ] || [ -f "$backup$1" ]; } || { echo "not in this backup: $1" >&2; return 1; }
+  clear_way "$1"
+  [ -d "$1" ] && { echo "a folder is in the way, move it first: $1" >&2; return 1; }
+  mkdir -p "$(dirname "$1")" && cp -PRp "$backup$1" "$1"
+}
 ```
 
 Then restore all of it:
 
 ```sh
-find . -type f -o -type l | while IFS= read -r f; do restore "${f#.}"; done
+(cd "${backup:?}" && find . -type f -o -type l) | while IFS= read -r f; do restore "${f#.}"; done
 ```
 
-Or one file, named by its real path (`find . -type f -o -type l` lists them, after a leading `.`):
+Or one file, named by its real path, which is what follows the backup's own path in `find "$backup" -type f -o -type l`:
 
 ```sh
 restore "$(cd ~ && pwd -P)/.zshenv"
 ```
 
-`ls ~/.local/share/dotsync/backups` lists the backups by time.
+`ls ~/.local/share/dotsync/backups` lists the backups by time. A name that is not there restores nothing.
 
 A backup made by v0.7.0 or earlier holds one entry per mapping instead, named after the last part of its path: `nvim` for `~/.config/nvim`, `.config` for a mapping of the whole `~/.config`.
 List one with `ls -A` and copy each entry back to where it came from.

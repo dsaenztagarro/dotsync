@@ -32,6 +32,8 @@ dotsync diff '*.lua'                    # only the Lua files
 
 ## Flags of `push`, `pull`, `diff`, `status` and `watch`
 
+`--apply`, `--dry-run` and `--yes` belong to `push` and `pull` alone. `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`.
+
 **Running**
 
 | Flag | Effect |

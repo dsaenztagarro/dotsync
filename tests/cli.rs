@@ -631,9 +631,29 @@ fn a_whole_pull_removes_what_its_only_filter_stopped_matching_and_backs_it_up() 
 #[test]
 fn a_flag_that_would_do_nothing_is_refused() {
     let world = World::two_way();
-    for flag in ["--create-dest", "--only-diff", "--trace", "--no-legend"] {
+    for flag in [
+        "--create-dest",
+        "--only-diff",
+        "--trace",
+        "--no-legend",
+        "--no-config",
+        "--no-mappings",
+        "--no-diff-legend",
+        "--no-diff",
+    ] {
         let output = world.run(&["push", flag]);
         assert_eq!(output.status.code(), Some(2), "{flag}");
+    }
+    for verb in ["diff", "status", "watch"] {
+        for flag in ["--apply", "--dry-run", "--yes"] {
+            let output = world.run(&[verb, flag, "--help"]);
+            let help = String::from_utf8_lossy(&output.stdout);
+            assert!(!help.contains(flag), "{verb} lists {flag}");
+        }
+    }
+    let help = world.stdout(&["watch", "--help"]);
+    for unread in ["[PATHS]", "--force-hooks", "--fetch", "--diff-content"] {
+        assert!(!help.contains(unread), "watch lists {unread}");
     }
 }
 
@@ -1203,4 +1223,85 @@ fn the_guides_single_file_restore_works_where_the_home_folders_path_runs_through
 
     assert_eq!(world.read("home/.zshenv"), "my env");
     assert_eq!(world.read("home/dots/config/f"), "theirs");
+}
+
+/// The set-up block of the restore guide and what follows it, run from `/`
+/// with every command that writes replaced by one that only says so.
+fn restore_said(backup: &str, then: &str) -> String {
+    let guide = include_str!("../docs/guides/troubleshooting.md");
+    let section = guide.split("## Restoring from a backup").nth(1).unwrap();
+    let block = section.split("```sh\n").nth(1).unwrap();
+    let block = block.split("```").next().unwrap();
+    let script = format!(
+        "rm() {{ echo RAN rm; }}; cp() {{ echo RAN cp; }}; mkdir() {{ echo RAN mkdir; }}\n{block}{then}\n"
+    )
+    .replace("~/.local/share/dotsync/backups/YYYYMMDDHHMMSS", backup);
+    let output = Command::new("sh")
+        .args(["-c", &script])
+        .current_dir("/")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn the_guides_restore_of_a_backup_that_is_not_there_touches_nothing_wherever_it_is_run() {
+    let world = World::two_way();
+    world.write("home/.zshenv", "mine");
+    let file = world.at("home/.zshenv");
+    for backup in [world.at("no-such-backup"), String::new()] {
+        let said = restore_said(&backup, &format!("restore \"{file}\""));
+        assert!(!said.contains("RAN"), "{backup:?}: {said}");
+    }
+}
+
+#[test]
+fn the_guides_restore_leaves_a_folder_that_stands_where_an_entry_was() {
+    let world = World::two_way();
+    world.write("home/x/f", "since then");
+    let entry = world.at("home/x");
+    let saved = format!("backup{entry}");
+    world.write(&saved, "saved");
+    let said = restore_said(&world.at("backup"), &format!("restore \"{entry}\""));
+    assert!(!said.contains("RAN cp"), "{said}");
+}
+
+#[test]
+fn an_orphan_that_could_not_be_removed_is_listed_again_by_the_next_pull() {
+    let world = World::new(
+        "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [\"a\", \"d/b\"]\n",
+    );
+    world.write("mirror/a", "1");
+    world.write("mirror/d/b", "1");
+    world.run(&["pull", "--apply", "--yes"]);
+    world.write(
+        "dotsync.toml",
+        "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [\"a\"]\n",
+    );
+    world.write("mirror/a", "22");
+    let folder = world.at("home/d");
+    let allow = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    world.run(&["pull", "--apply", "--yes"]);
+    allow(0o755);
+    assert!(world.exists("home/d/b"));
+
+    world.write("mirror/a", "333");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert!(!world.exists("home/d/b"));
+}
+
+#[test]
+fn force_keeps_a_file_whose_name_a_pipe_holds_on_the_other_side() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    world.write("local/f", "x");
+    world.pipe("local/p");
+    world.write("mirror/p", "kept");
+    world.stdout_in_time(&["push", "--apply", "--yes"]);
+    assert_eq!(world.read("mirror/p"), "kept");
 }

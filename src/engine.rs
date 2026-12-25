@@ -121,7 +121,9 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
             if directory && mapping.should_prune_directory(&src_path) {
                 return Ok(Walk::SkipDir);
             }
-            if !mapping.skip(&src_path) && !source_index.contains(&src_path) {
+            // What the walk of the source passed over, a pipe say, is still there.
+            let gone = !source_index.contains(&src_path) && !fsutil::is_special(&src_path);
+            if !mapping.skip(&src_path) && gone {
                 found.push((Kind::Removed, rel, directory));
             }
             Ok(Walk::Continue)
