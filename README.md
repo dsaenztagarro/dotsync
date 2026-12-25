@@ -256,10 +256,10 @@ On an interactive terminal, `status`, `diff`, `push`, and `pull` (in preview mod
 dotsync  ›  status                                   1 push · 2 pull · 1 conflict
 ┏ 4 files · DRIFT · mappings · config ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ ! the mirror is 2 commits behind origin/main — pull the repository first       ┃
-┃   [ ] conflict $XDG_CONFIG_HOME/zsh/.zshrc                                     ┃
-┃   [ ] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                                ┃
-┃ ▌ [ ] pull     $XDG_CONFIG_HOME/nvim/init.lua                                  ┃
-┃   [ ] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh                            ┃
+┃   [-] conflict $XDG_CONFIG_HOME/zsh/.zshrc                                     ┃
+┃   [-] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                                ┃
+┃ ▌ [-] pull     $XDG_CONFIG_HOME/nvim/init.lua                                  ┃
+┃   [-] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh                            ┃
 ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
 ┌ detail · d closes ─────────────────────────────────────────────────────────────┐
 │ path     $XDG_CONFIG_HOME/nvim/init.lua                                        │
@@ -271,7 +271,7 @@ dotsync  ›  status                                   1 push · 2 pull · 1 con
 │           set number                                                           │
 │          +set relativenumber                                                   │
 └────────────────────────────────────────────────────────────────────────────────┘
-  j/k   move   space  tick     a    apply   p/l   send     /    filter   ?    keys
+  j/k   move     _    tick     a    apply   p/l   send     /    filter   ?    keys
 ```
 
 **The frame** is one header row, a body of bordered panels and one footer row. The header names the command and the configuration file, and carries counts that stand on every view, each spelled with its word: the changes by kind, or how many files lean each way, and how many mappings are invalid. The main panel's title counts its rows, `4 files` or `12 changes`.
@@ -283,7 +283,7 @@ dotsync  ›  status                                   1 push · 2 pull · 1 con
 - **Mappings** shows each mapping **by scope**: the `$VAR` root both sides live under becomes a column (`config` is `$XDG_CONFIG_HOME` ↔ `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the source path again. Each flag has its own column.
 - **Config** lists the resolved options, every variable the mappings name with the value it resolves to and where that value comes from, the mirror's git repositories, and the hooks a run would fire.
 
-**The detail panel** follows the cursor: the row's path, its kind or the way it leans and what that means, the mapping it belongs to and, for a file, the unified diff of what would change. It sits beside the list when the list leaves room, as wide and as tall as its own rows, and below it otherwise; `d` closes it and opens it again, and `enter` gives it the whole screen, scrollable.
+**The detail panel** follows the cursor: the row's path, its kind or the way it leans and what that means, the mapping it belongs to and, for a file, the unified diff of what would change. It sits beside the list when the list leaves room, as wide and as tall as its own rows, and below it otherwise; `d` closes it and opens it again, and `enter` gives it the whole screen, scrollable. There `space` ticks the file and opens the next one, `J` / `K` step between files, and the title shows whether the file is ticked.
 
 **Applying.** Tick rows with `space`, then `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row. A confirmation states how many files go each way and how many are left alone, and only `y` proceeds; any other key cancels. A pull backs up each file it overwrites first, and a mapping's hooks run for the files of it that changed. When a write or a hook fails, the screen holds every failure with its cause, and what a failed hook printed, until a key is pressed.
 
@@ -300,7 +300,8 @@ dotsync  ›  status                                   1 push · 2 pull · 1 con
 | `/` | filter the view; `enter` keeps the query, `esc` clears it |
 | `d` | close or open the detail panel |
 | `enter` | the row's detail and content diff, full screen; `esc` returns |
-| `space` | tick the row for the next apply |
+| `space` | tick the row for the next apply; in the full screen, tick it and open the next one |
+| `J` / `K` | in the full screen, the next / previous row |
 | `a` / `A` | apply the ticked rows (or the cursor's) / every row |
 | `r` | Changes: apply against the run's direction |
 | `p` / `l` | Drift: push / pull the row |
@@ -315,7 +316,7 @@ dotsync  ›  status                                   1 push · 2 pull · 1 con
 - `--no-tui` or `DOTSYNC_NO_TUI=1`;
 - `CI` is set, or `TERM` is unset or `dumb`.
 
-**Colour and glyphs** come from the shared terminal design system's token set. Colour is drawn in truecolor or 256 colours as the terminal claims, and not at all when `NO_COLOR` is set. The marks are plain characters by default; `[ui] glyphs = "nerd"` switches to Nerd Fonts icons. Your `[icons]` and `[colors]` overrides apply on top — see [Customizing Icons](#customizing-icons) and [Customizing Colors](#customizing-colors).
+**Colour and glyphs** come from the shared terminal design system's token set. Colour is drawn in truecolor or 256 colours as the terminal claims, and not at all when `NO_COLOR` is set. Every mark, a tick, the footer's enter and space caps and the loading spinner are plain characters by default (`x`, `-`, `>`, `_`, `|/-\`); `[ui] glyphs = "nerd"` switches to Nerd Fonts icons. Your `[icons]` and `[colors]` overrides apply on top — see [Customizing Icons](#customizing-icons) and [Customizing Colors](#customizing-colors).
 
 ### Switching machines
 

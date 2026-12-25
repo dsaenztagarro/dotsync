@@ -181,7 +181,7 @@ fn event_row(row: &Row, max: usize, palette: &Palette) -> Line<'static> {
                 error.add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
-                format!("  {}", truncate(cause, room.saturating_sub(13))),
+                format!("  {}", truncate(cause, room.saturating_sub(13), palette)),
                 error,
             ));
             return Line::from(spans);
@@ -370,7 +370,11 @@ pub fn render(
                 Line::from(vec![
                     Span::styled(format!("{mark:<2}"), palette.invalid()),
                     Span::styled(
-                        format!("{:<w$}", truncate(&view.scope.label, scope), w = scope + 2),
+                        format!(
+                            "{:<w$}",
+                            truncate(&view.scope.label, scope, palette),
+                            w = scope + 2
+                        ),
                         label,
                     ),
                     Span::styled(truncate_middle(&view.scope.path, room), path),

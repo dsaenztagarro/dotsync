@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cli_ui::Level;
+use cli_ui::{Level, Notification};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
 
@@ -24,6 +24,8 @@ const IDLE: Duration = Duration::from_millis(250);
 /// How often it looks while a read or a difference is on its way, which is
 /// how soon what arrives is drawn.
 const BUSY: Duration = Duration::from_millis(30);
+/// How long each frame of the loading spinner stays up.
+const SPIN: Duration = Duration::from_millis(100);
 
 /// Shows the cockpit until the person quits, and returns the one line that
 /// stays in the scrollback. The screen opens before anything is read.
@@ -149,6 +151,7 @@ fn event_loop(
     app: &mut App,
 ) -> Result<()> {
     let mut shown: Option<(u64, Instant)> = None;
+    let started = Instant::now();
     loop {
         reads.pump(reader, app);
         match (&app.notification, shown) {
@@ -163,6 +166,7 @@ fn event_loop(
                 }
             }
         }
+        app.tick = (started.elapsed().as_millis() / SPIN.as_millis()) as usize;
         terminal.draw(|frame| view::render(frame, app, &session.palette))?;
         let busy = app.loading || app.diff_pending() || app.settling();
         if !event::poll(if busy && !reads.reader_stopped {
@@ -229,16 +233,18 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) {
         .map(|(lean, count)| format!("{count} {}", lean.word()))
         .collect();
     if applied.clean() {
-        let mut said = format!(
+        let said = format!(
             "{} file{} written: {}",
             applied.written,
             crate::plan::plural(applied.written),
             by_direction.join(", ")
         );
-        if !left.is_empty() {
-            said.push_str(&format!(" — {} left alone", left.join(", ")));
-        }
-        app.notify(Level::Success, said);
+        let said = Notification::new(Level::Success, said);
+        app.show(if left.is_empty() {
+            said
+        } else {
+            said.cause(format!("{} left alone", left.join(", ")))
+        });
     } else {
         app.notify(Level::Warning, applied.sentence());
         app.mode = Mode::Done(applied);
