@@ -1019,7 +1019,7 @@ make help        # list the targets
 
 The targets are deliberately thin: `cargo test` is still the right way to run a single check by hand.
 
-CI (GitHub Actions) runs `make gate` on Linux and macOS — the same target you run locally, so the gate has one definition and cannot drift.
+CI (GitHub Actions) runs `make gate` on Linux — the same target you run locally, so the gate has one definition and cannot drift. The macOS gate runs locally: `make release`, on an Apple Silicon Mac with a release tag checked out, runs `make gate` before it builds the binary and attaches it to the tag's GitHub release.
 A change to the plain output or to what a run writes is additionally checked by a differential harness that runs an older dotsync and this checkout against shared fixtures and diffs the output and the files each leaves.
 
 Contributor guidance lives in [`AGENTS.md`](AGENTS.md); architecture decisions and how-it-works explainers live under [`docs/architecture/`](docs/architecture).
