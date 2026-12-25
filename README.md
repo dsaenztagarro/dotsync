@@ -1008,20 +1008,8 @@ dotsync setup --source ~/Code/dotfiles/xdg_config_home/dotsync/dotsync.mbp_perso
 
 ## Development
 
-```sh
-make gate        # the full ship gate: fmt, clippy, test, build
-make build       # build target/release/dotsync
-make install     # build and install into $XDG_BIN_HOME (or ~/.local/bin)
-make release     # on a release tag, arm64 Mac: gate, then attach the binary to its GitHub release
-make parity      # differential harness vs an older dotsync (DOTSYNC_ORACLE)
-make design      # vendor the token set from ../dotsync-ds and regenerate the token module
-make help        # list the targets
-```
-
-The targets are deliberately thin: `cargo test` is still the right way to run a single check by hand.
-
-CI (GitHub Actions) runs `make gate` on Linux — the same target you run locally, so the gate has one definition and cannot drift. The macOS gate runs locally: `make release`, on an Apple Silicon Mac with a release tag checked out, runs `make gate` before it builds the binary and attaches it to the tag's GitHub release; the steps are in the [releasing guide](docs/guides/releasing.md).
-A change to the plain output or to what a run writes is additionally checked by a differential harness that runs an older dotsync and this checkout against shared fixtures and diffs the output and the files each leaves.
+`make help` lists the targets, and the [`Makefile`](Makefile) is what each one does; `make gate` is the full ship gate, and `cargo test` is still the right way to run a single check by hand.
+CI (GitHub Actions) runs `make gate`, the same target you run locally. Releases follow the [releasing guide](docs/guides/releasing.md).
 
 Contributor guidance lives in [`AGENTS.md`](AGENTS.md); architecture decisions and how-it-works explainers live under [`docs/architecture/`](docs/architecture).
 
