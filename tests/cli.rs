@@ -77,6 +77,32 @@ impl World {
     fn stdout(&self, args: &[&str]) -> String {
         String::from_utf8_lossy(&self.run(args).stdout).replace(&self.root, "<root>")
     }
+
+    fn pipe(&self, rel: &str) {
+        let made = Command::new("mkfifo").arg(self.at(rel)).status();
+        assert!(made.unwrap().success());
+    }
+
+    /// `stdout` of a run that could block: reading a pipe never ends.
+    fn stdout_in_time(&self, args: &[&str]) -> String {
+        let mut child = self
+            .command(args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                child.kill().unwrap();
+                panic!("the run hung on a pipe: {args:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().unwrap().stdout;
+        String::from_utf8(out)
+            .unwrap()
+            .replace(&self.root, "<root>")
+    }
 }
 
 #[test]
@@ -730,34 +756,13 @@ fn a_pipe_or_a_socket_is_never_a_row_and_never_stops_a_run() {
         "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
     );
     world.write("local/zfile", "x");
-    for pipe in ["local/pipe", "mirror/stale-pipe"] {
-        assert!(
-            Command::new("mkfifo")
-                .arg(world.at(pipe))
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
+    world.pipe("local/pipe");
+    world.pipe("mirror/stale-pipe");
     let _socket = std::os::unix::net::UnixListener::bind(world.at("local/sock")).unwrap();
 
-    // Reading a pipe blocks for ever, so the run is given a deadline.
-    let mut child = world
-        .command(&["push", "--apply", "--yes"])
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            child.kill().unwrap();
-            panic!("the run hung on a pipe");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    let out = world.stdout_in_time(&["push", "--apply", "--yes"]);
     assert_eq!(
-        out.replace(&world.root, "<root>"),
+        out,
         "Differences:\n+ $ROOT/mirror/zfile\n\nMappings pushed\n"
     );
     assert_eq!(world.read("mirror/zfile"), "x");
@@ -1002,4 +1007,55 @@ fn a_file_whose_backup_fails_is_neither_overwritten_nor_removed_and_is_reported(
         assert!(out.contains(&failed), "{out}");
     }
     assert!(!out.contains("Backup created"), "{out}");
+}
+
+#[test]
+fn a_link_that_leads_to_a_pipe_is_copied_as_a_link_and_the_pipe_is_never_opened() {
+    let world = World::two_way();
+    world.pipe("local/p");
+    link(&world.at("local/p"), &world.at("local/lp"));
+    world.write("local/z", "x");
+
+    let out = world.stdout_in_time(&["push", "--apply", "--yes"]);
+
+    assert!(out.ends_with("Mappings pushed\n"), "{out}");
+    assert_eq!(world.read("mirror/z"), "x");
+    assert!(fs::read_link(world.at("mirror/lp")).is_ok());
+}
+
+#[test]
+fn the_content_diff_of_a_pipe_in_a_files_place_names_it_and_does_not_read_it() {
+    let world = World::two_way();
+    world.write("local/f", "x");
+    world.pipe("mirror/f");
+
+    let out = world.stdout_in_time(&["push", "--diff-content"]);
+
+    assert!(out.contains("not a regular file"), "{out}");
+}
+
+#[test]
+fn drift_reads_two_links_that_lead_to_pipes_without_opening_them() {
+    let world = World::two_way();
+    world.pipe("home/p");
+    world.pipe("home/q");
+    link(&world.at("home/p"), &world.at("local/lp"));
+    link(&world.at("home/q"), &world.at("mirror/lp"));
+    // A repository, so the history is asked about what nothing else classifies.
+    let init = Command::new("git")
+        .args(["init", "-q", &world.at("mirror")])
+        .status();
+    assert!(init.unwrap().success());
+
+    let unrecorded = world.stdout_in_time(&["drift"]);
+    assert!(unrecorded.contains("lp"), "{unrecorded}");
+
+    let at = world.at("local/lp");
+    let remote = world.at("mirror/lp");
+    world.write(
+        "state/dotsync/synced.json",
+        &format!("{{\"{at}\":{{\"hash\":\"0\",\"remote\":\"{remote}\",\"at\":0}}}}"),
+    );
+    let recorded = world.stdout_in_time(&["drift"]);
+    assert!(recorded.contains("lp"), "{recorded}");
 }
