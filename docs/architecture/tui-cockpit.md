@@ -61,4 +61,4 @@ The third: **a view composes, it does not draw.** The frame, the bordered panel 
 
 - [ADR 0006](decisions/0006-port-to-rust-on-the-shared-terminal-widgets.md), [ADR 0007](decisions/0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md), [ADR 0011](decisions/0011-the-cockpit-reads-off-the-terminal-loop.md), [ADR 0004](decisions/0004-resolve-the-layout-per-frame-from-content-and-viewport.md), [ADR 0012](decisions/0012-the-cursor-never-moves-the-list.md) and [ADR 0005](decisions/0005-show-mappings-by-scope-not-by-repeated-root.md), the decisions behind this mechanism
 - [Drift](drift.md), what the Drift view reads
-- [Interactive Screen](../../README.md#interactive-screen), the user-facing reference
+- [Using the cockpit](../guides/cockpit.md), the user-facing guide

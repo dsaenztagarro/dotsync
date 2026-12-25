@@ -73,7 +73,7 @@ Key modules under `src/`:
 ## Documentation Conventions
 
 - **Architecture Decision Records** live in `docs/architecture/decisions/` — one decision per file, numbered, **immutable once accepted** (a changed decision is a new ADR that supersedes the old). Follow [`docs/architecture/decisions/template.md`](docs/architecture/decisions/template.md); the [README](docs/architecture/decisions/README.md) states the conventions. Record a decision that's architecturally meaningful (a data-model or interface contract, a cross-cutting integration choice, a parity/compatibility boundary) as an ADR — not local code choices.
-- **How-to guides** live in `docs/guides/`; **feature docs** in `docs/features/`; **how-it-works explainers** in `docs/architecture/*.md`. Keep them distinct: an ADR is *why we chose X*, an explainer is *how it works today*, a guide is *how you do X*.
+- **How-to guides**, one task per file, live in `docs/guides/`, for users and for maintainers, and the folder's README lists them all; **how-it-works explainers** in `docs/architecture/*.md`. Keep them distinct: an ADR is *why we chose X*, an explainer is *how it works today*, a guide is *how you do X*.
 - **Markdown prose is one line per paragraph** (or semantic line breaks), never fixed-column hard wraps.
 
 ## Preserve Architectural Understanding
