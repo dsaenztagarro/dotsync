@@ -41,3 +41,4 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0011](0011-the-cockpit-reads-off-the-terminal-loop.md) | The cockpit reads off the terminal loop | Accepted |
 | [0012](0012-the-cursor-never-moves-the-list.md) | The cursor never moves the list | Accepted |
 | [0013](0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md) | The drift read lists rows before the history answers, and remembers its answers | Accepted |
+| [0014](0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md) | The release binary is built and gated on an Apple Silicon Mac | Accepted |

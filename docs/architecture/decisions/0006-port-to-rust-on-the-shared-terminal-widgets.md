@@ -54,7 +54,7 @@ Reimplement dotsync in **Rust**, in this repository, as one crate.
 - **Enables** one look across the family by construction, and every later `cli-ui` improvement arriving as a revision bump.
 - **Costs** a second port inside a year. The engine's tests were ported with it, and the parity harness holds the plain output and the filesystem effects to the Go binary.
 - **Changes** how a build is fetched: `cli-ui` is a private git dependency over SSH, so CI needs a read-only deploy key for it.
-- **Changes** the release path: GoReleaser is gone, and cross-compiled archives are an open follow-up.
+- **Changes** the release path: GoReleaser is gone, and cross-compiled archives are an open follow-up. (Release binaries: [ADR 0014](0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md).)
 - **Three deliberate departures** from the Ruby and Go behaviour, each in [ADR 0009](0009-a-configuration-is-self-contained-and-strict.md): an XDG base directory the environment lacks takes its default, a mapping naming an unset variable is invalid, and an unknown configuration key is an error.
 
 ## References

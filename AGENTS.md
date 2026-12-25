@@ -161,7 +161,7 @@ It is the single definition of the gate — CI runs the same target — and it c
 - `cargo test --locked` passes: the module tests, the binary's end-to-end tests, and the token module check.
 - `cargo build --locked` compiles.
 
-CI runs it on Linux only; the macOS gate is `make release`, which runs it on an Apple Silicon Mac before the release binary is built from the tag.
+CI runs it on Linux only; the macOS gate is `make release`, which runs it on an Apple Silicon Mac before the release binary is built from the tag ([ADR 0014](docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md), [releasing guide](docs/guides/releasing.md)).
 
 For a change to the plain output or to what a run writes, additionally: `make parity` passes against an older dotsync.
 It is not part of `make gate` because it needs an oracle binary, which CI does not have.
