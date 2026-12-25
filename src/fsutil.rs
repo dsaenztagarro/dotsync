@@ -65,9 +65,14 @@ pub enum Walk {
 
 /// Visits `root` and everything under it in lexical order, parents first,
 /// never following a symlink into a directory. `visit` gets the path and
-/// whether the entry itself is a directory.
+/// whether the entry itself is a directory. A pipe, a socket or a device is
+/// not visited: nothing can copy one, and reading a pipe blocks for ever.
 pub fn walk(root: &str, visit: &mut dyn FnMut(&str, bool) -> io::Result<Walk>) -> io::Result<()> {
-    let is_directory = fs::symlink_metadata(root)?.is_dir();
+    let kind = fs::symlink_metadata(root)?.file_type();
+    if !(kind.is_dir() || kind.is_file() || kind.is_symlink()) {
+        return Ok(());
+    }
+    let is_directory = kind.is_dir();
     if let Walk::SkipDir = visit(root, is_directory)? {
         return Ok(());
     }

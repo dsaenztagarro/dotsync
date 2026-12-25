@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 struct World {
     _dir: tempfile::TempDir,
@@ -54,7 +55,12 @@ impl World {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_dotsync"))
+        self.command(args).output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dotsync"));
+        command
             .args(args)
             .args(["-c", &self.at("dotsync.toml")])
             .env_clear()
@@ -63,9 +69,8 @@ impl World {
             .env("ROOT", &self.root)
             .env("XDG_DATA_HOME", self.at("data"))
             .env("XDG_STATE_HOME", self.at("state"))
-            .env("TERM", "xterm-256color")
-            .output()
-            .unwrap()
+            .env("TERM", "xterm-256color");
+        command
     }
 
     fn stdout(&self, args: &[&str]) -> String {
@@ -716,4 +721,43 @@ fn a_backup_keeps_each_link_as_a_link_and_the_guides_restore_writes_through_none
     assert!(restored.success());
     assert_eq!(tree(&world, "local"), before);
     assert_eq!(tree(&world, "outside"), outside);
+}
+
+#[test]
+fn a_pipe_or_a_socket_is_never_a_row_and_never_stops_a_run() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    world.write("local/zfile", "x");
+    for pipe in ["local/pipe", "mirror/stale-pipe"] {
+        assert!(
+            Command::new("mkfifo")
+                .arg(world.at(pipe))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let _socket = std::os::unix::net::UnixListener::bind(world.at("local/sock")).unwrap();
+
+    // Reading a pipe blocks for ever, so the run is given a deadline.
+    let mut child = world
+        .command(&["push", "--apply", "--yes"])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("the run hung on a pipe");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(
+        out.replace(&world.root, "<root>"),
+        "Differences:\n+ $ROOT/mirror/zfile\n\nMappings pushed\n"
+    );
+    assert_eq!(world.read("mirror/zfile"), "x");
 }
