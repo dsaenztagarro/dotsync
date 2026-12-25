@@ -401,9 +401,12 @@ pub fn apply_rows(
 
     let mut touched: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     // Removals first: a file may take the place of a folder they empty.
-    let (removed, written): (Vec<&Row>, Vec<&Row>) = rows
+    let (removed, mut written): (Vec<&Row>, Vec<&Row>) = rows
         .iter()
         .partition(|row| row.change.kind == Kind::Removed);
+    // Writes go in configuration order, whatever order the rows are listed
+    // in, so the later of two mappings writing one file wins.
+    written.sort_by_key(|row| row.mapping);
     for row in removed.into_iter().chain(written) {
         let change = &row.change;
         let mapping = &mappings[row.mapping];

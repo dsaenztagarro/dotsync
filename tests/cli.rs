@@ -66,6 +66,7 @@ impl World {
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", self.at("home"))
+            .env("XDG_CONFIG_HOME", self.at("home/.config"))
             .env("ROOT", &self.root)
             .env("XDG_DATA_HOME", self.at("data"))
             .env("XDG_STATE_HOME", self.at("state"))
@@ -776,4 +777,20 @@ fn force_hooks_runs_each_mappings_hooks_once_when_its_only_changes_are_removals(
         let ran = out.matches(&format!("Hook succeeded: {command}")).count();
         assert_eq!(ran, 1, "{command}: {out}");
     }
+}
+
+#[test]
+fn the_later_of_two_mappings_writing_one_file_wins_however_the_folder_is_spelled() {
+    let world = World::new(
+        "[[pull.mappings]]\nsrc = \"$ROOT/base\"\ndest = \"$XDG_CONFIG_HOME/app\"\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/over\"\ndest = \"$HOME/.config/app\"\n",
+    );
+    world.write("base/x", "base");
+    world.write("over/x", "over");
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("home/.config/app/x"), "over");
+    assert!(
+        out.find("+ $XDG_CONFIG_HOME/app/x") > out.find("+ $HOME/.config/app/x"),
+        "rows stay listed by path: {out}"
+    );
 }
