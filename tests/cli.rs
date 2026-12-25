@@ -369,9 +369,13 @@ fn tree(world: &World, rel: &str) -> Vec<(String, String)> {
     fn visit(dir: &Path, found: &mut Vec<(String, String)>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            let content = fs::read_to_string(&path).unwrap_or_default();
+            let link = fs::read_link(&path).ok();
+            let content = match &link {
+                Some(target) => format!("-> {}", target.display()),
+                None => fs::read_to_string(&path).unwrap_or_default(),
+            };
             found.push((path.to_string_lossy().into_owned(), content));
-            if path.is_dir() {
+            if link.is_none() && path.is_dir() {
                 visit(&path, found);
             }
         }
@@ -661,4 +665,55 @@ fn an_ignore_entry_written_as_a_folder_or_from_the_root_keeps_its_files_out_of_e
     for kept in ["secret", "tok", "cache"] {
         assert!(!world.exists(&format!("mirror/{kept}")), "{kept}");
     }
+}
+
+#[test]
+fn a_backup_keeps_each_link_as_a_link_and_the_guides_restore_writes_through_none() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    for file in ["old", "new", "dir/kept"] {
+        world.write(&format!("outside/{file}"), file);
+    }
+    let link = |target: &str, rel: &str| {
+        std::os::unix::fs::symlink(world.at(&format!("outside/{target}")), world.at(rel)).unwrap()
+    };
+    link("old", "local/retargeted");
+    link("new", "mirror/retargeted");
+    link("dir", "local/folder");
+    link("new", "mirror/folder");
+    link("dir", "local/removed_folder");
+    link("nowhere", "local/removed_dangling");
+    link("old", "local/became_file");
+    world.write("mirror/became_file", "a file now");
+    world.write("local/became_link", "a file before");
+    link("new", "mirror/became_link");
+    let before = tree(&world, "local");
+    let outside = tree(&world, "outside");
+
+    world.run(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("local/became_file"), "a file now");
+    assert!(!world.exists("local/removed_folder"));
+
+    let backup = fs::read_dir(world.at("data/dotsync/backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    // The commands of docs/guides/troubleshooting.md, with the root for $HOME.
+    let restored = Command::new("sh")
+        .args([
+            "-c",
+            "(cd \"$1$2\" && find . -type f) | while read -r f; do [ -L \"$2/$f\" ] && rm \"$2/$f\"; done\n\
+             cp -R \"$1$2/.\" \"$2/\"",
+            "restore",
+        ])
+        .arg(&backup)
+        .arg(&world.root)
+        .status()
+        .unwrap();
+    assert!(restored.success());
+    assert_eq!(tree(&world, "local"), before);
+    assert_eq!(tree(&world, "outside"), outside);
 }

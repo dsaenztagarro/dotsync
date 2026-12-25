@@ -20,7 +20,7 @@ config -> plan (rows) -> preview draws them
 ```
 
 - **One write path.** A whole run applies all of its rows. Past them it only records: the files both sides already agreed on, and what each `only` mapping holds.
-- **A backup holds the files the rows overwrite or remove, each at its full path.** None is made when there are none.
+- **A backup holds the files and symlinks the rows overwrite or remove, each at its full path, a symlink as a symlink.** None is made when there are none.
 - **A missing destination is valid**, and its files are additions. A missing source stays invalid, so a missing folder never reads as a request to delete.
 - **Two symlinks are compared by their targets.** The preview used to miss a link whose target moved, which the whole copy then rewrote unseen, and to list a dangling link on every run.
 - **Plain output is coloured only by the `Logger`,** which knows whether colour is on.

@@ -367,7 +367,7 @@ pub fn record_synced(state: &mut SyncState, direction: Direction, change: &Chang
 /// Applies `rows`, one file at a time, in `direction`: a whole run's, or the
 /// ones a person picked, whichever way they picked to send them. `mappings`
 /// are the rows' owners, oriented for `direction`. A pull first copies each
-/// file it will replace or remove into a backup, at the file's full path.
+/// file or link it will replace or remove into a backup, at its full path.
 pub fn apply_rows(
     config: &Config,
     direction: Direction,
@@ -380,9 +380,18 @@ pub fn apply_rows(
     if direction == Direction::Pull {
         let root = new_backup_root(config);
         let mut backed_up = false;
-        for row in rows.iter().filter(|row| is_file(&row.change.dest)) {
-            let target = paths::join(&root, &row.change.dest);
-            backed_up |= transfer::copy_file(&row.change.dest, &target).is_ok();
+        for row in rows {
+            let dest = &row.change.dest;
+            let target = paths::join(&root, dest);
+            // A link is kept as a link, whatever it leads to.
+            let copied = if is_symlink(dest) {
+                transfer::copy_symlink(dest, &target)
+            } else if is_file(dest) {
+                transfer::copy_file(dest, &target)
+            } else {
+                continue;
+            };
+            backed_up |= copied.is_ok();
         }
         if backed_up {
             report.backup = Some(root);
