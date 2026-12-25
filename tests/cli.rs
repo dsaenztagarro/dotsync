@@ -761,3 +761,19 @@ fn a_pipe_or_a_socket_is_never_a_row_and_never_stops_a_run() {
     );
     assert_eq!(world.read("mirror/zfile"), "x");
 }
+
+#[test]
+fn force_hooks_runs_each_mappings_hooks_once_when_its_only_changes_are_removals() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/a\"\nremote = \"$ROOT/mirror/a\"\nforce = true\nhooks = { post_push = \"echo removals\" }\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/b\"\nremote = \"$ROOT/mirror/b\"\nhooks = { post_push = \"echo writes\" }\n",
+    );
+    for file in ["local/a/f", "mirror/a/f", "mirror/a/extra", "local/b/f"] {
+        world.write(file, "x");
+    }
+    let out = world.stdout(&["push", "--apply", "--yes", "--force-hooks"]);
+    for command in ["echo removals", "echo writes"] {
+        let ran = out.matches(&format!("Hook succeeded: {command}")).count();
+        assert_eq!(ran, 1, "{command}: {out}");
+    }
+}

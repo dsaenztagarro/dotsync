@@ -321,7 +321,7 @@ impl Run<'_> {
 
     /// What a run of every file does past its rows: records the files the two
     /// sides already agreed on, and the files each `only` mapping now holds,
-    /// and under `--force-hooks` runs the hooks of the mappings with no change.
+    /// and under `--force-hooks` runs the hooks of the mappings with nothing to write.
     fn finish_whole(&self, plan: &Plan, state: &mut SyncState) -> Vec<hook::Outcome> {
         let valid = || {
             plan.mappings
@@ -340,8 +340,9 @@ impl Run<'_> {
         if !self.options.force_hooks {
             return Vec::new();
         }
+        // The rows ran the hooks of each mapping they wrote to.
         valid()
-            .filter(|(_, diff)| !diff.any())
+            .filter(|(_, diff)| diff.count(Kind::Added) + diff.count(Kind::Modified) == 0)
             .filter_map(|(mapping, diff)| {
                 let files = plan::changed_for_hooks(mapping, diff, true)?;
                 Some(hook::execute(mapping, &files))
