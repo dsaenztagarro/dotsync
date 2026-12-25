@@ -96,8 +96,10 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
         source_index.insert(path.to_string());
         let rel = rel_path(src, path);
         let dest_path = paths::join(dest, &rel);
-        if let (Ok(from), Ok(to)) = (fs::read_link(path), fs::read_link(&dest_path)) {
-            // Two links are compared as links, wherever they lead.
+        let links = (fs::read_link(path), fs::read_link(&dest_path));
+        if let (false, (Ok(from), Ok(to))) = (rel.is_empty(), links) {
+            // Two links are compared as links, wherever they lead. The roots
+            // are followed instead: they name the folders to compare.
             if from != to {
                 found.push((Kind::Modified, rel, false));
             }

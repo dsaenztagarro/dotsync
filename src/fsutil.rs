@@ -63,29 +63,42 @@ pub enum Walk {
     SkipDir,
 }
 
-/// Visits `root` and everything under it in lexical order, parents first,
-/// never following a symlink into a directory. `visit` gets the path and
-/// whether the entry itself is a directory. A pipe, a socket or a device is
-/// not visited: nothing can copy one, and reading a pipe blocks for ever.
+/// Visits `root` and everything under it in lexical order, parents first. A
+/// `root` that is a link is followed, since it names the tree to read; a link
+/// found beneath it is never followed. `visit` gets the path and whether the
+/// entry is a directory. A pipe, a socket or a device is not visited: nothing
+/// can copy one, and reading a pipe blocks for ever.
 pub fn walk(root: &str, visit: &mut dyn FnMut(&str, bool) -> io::Result<Walk>) -> io::Result<()> {
-    let kind = fs::symlink_metadata(root)?.file_type();
+    let kind = fs::metadata(root)
+        .or_else(|_| fs::symlink_metadata(root))?
+        .file_type();
+    visit_tree(root, kind, visit)
+}
+
+fn visit_tree(
+    path: &str,
+    kind: fs::FileType,
+    visit: &mut dyn FnMut(&str, bool) -> io::Result<Walk>,
+) -> io::Result<()> {
     if !(kind.is_dir() || kind.is_file() || kind.is_symlink()) {
         return Ok(());
     }
     let is_directory = kind.is_dir();
-    if let Walk::SkipDir = visit(root, is_directory)? {
+    if let Walk::SkipDir = visit(path, is_directory)? {
         return Ok(());
     }
     if !is_directory {
         return Ok(());
     }
-    let mut names: Vec<String> = fs::read_dir(root)?
+    let mut names: Vec<String> = fs::read_dir(path)?
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     for name in names {
-        walk(&format!("{}/{name}", root.trim_end_matches('/')), visit)?;
+        let child = format!("{}/{name}", path.trim_end_matches('/'));
+        let kind = fs::symlink_metadata(&child)?.file_type();
+        visit_tree(&child, kind, visit)?;
     }
     Ok(())
 }

@@ -3,6 +3,7 @@
 //! the transfer rely on. The predicates reproduce the Ruby original, quirks
 //! included, because they decide which files a configuration moves.
 
+use std::fs;
 use std::io;
 
 use crate::fnmatch::{fnmatch, has_glob_meta};
@@ -215,6 +216,14 @@ impl Mapping {
         {
             return Some(Invalidity::PathsNested);
         }
+        // Roots are followed, so one that is a link can nest what the text
+        // does not, and `force` would then remove the source itself.
+        if let (Ok(src), Ok(dest)) = (fs::canonicalize(&self.src), fs::canonicalize(&self.dest))
+            && src != dest
+            && (src.starts_with(&dest) || dest.starts_with(&src))
+        {
+            return Some(Invalidity::PathsNested);
+        }
         if self.directories() || self.files() {
             return None;
         }
@@ -333,7 +342,6 @@ fn inclusion_is_ancestor(path: &str, inclusion: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use tempfile::TempDir;
 
     struct Tree {

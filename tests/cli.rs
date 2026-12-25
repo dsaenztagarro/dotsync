@@ -794,3 +794,77 @@ fn the_later_of_two_mappings_writing_one_file_wins_however_the_folder_is_spelled
         "rows stay listed by path: {out}"
     );
 }
+
+#[test]
+fn a_root_that_is_a_link_to_a_folder_is_compared_and_synced_by_what_it_holds() {
+    for force in [false, true] {
+        for linked in ["local", "mirror"] {
+            let world = World::new(&format!(
+                "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = {force}\n"
+            ));
+            let real = format!("real-{linked}");
+            fs::rename(world.at(linked), world.at(&real)).unwrap();
+            std::os::unix::fs::symlink(world.at(&real), world.at(linked)).unwrap();
+            world.write("local/dir/f", "new");
+            world.write("mirror/stale", "x");
+            // A link deeper in the tree stays a link.
+            world.write("elsewhere/inside", "x");
+            std::os::unix::fs::symlink(world.at("elsewhere"), world.at("local/deep")).unwrap();
+
+            let case = format!("force = {force}, {linked} linked");
+            let removal = if force { "- $ROOT/mirror/stale\n" } else { "" };
+            assert_eq!(
+                world.stdout(&["push"]),
+                format!(
+                    "Differences:\n+ $ROOT/mirror/deep\n+ $ROOT/mirror/dir\n+ $ROOT/mirror/dir/f\n{removal}\n"
+                ),
+                "{case}"
+            );
+            world.run(&["push", "--apply", "--yes"]);
+            assert_eq!(world.read("mirror/dir/f"), "new", "{case}");
+            assert_eq!(world.exists("mirror/stale"), !force, "{case}");
+            assert!(fs::read_link(world.at("mirror/deep")).is_ok(), "{case}");
+            assert!(fs::read_link(world.at(linked)).is_ok(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_linked_source_root_fills_a_destination_that_is_missing() {
+    let world = World::two_way();
+    fs::remove_dir(world.at("local")).unwrap();
+    fs::remove_dir(world.at("mirror")).unwrap();
+    world.write("real/f", "x");
+    std::os::unix::fs::symlink(world.at("real"), world.at("local")).unwrap();
+    world.run(&["push", "--apply", "--yes"]);
+    assert_eq!(world.read("mirror/f"), "x");
+    assert!(fs::read_link(world.at("mirror")).is_err());
+}
+
+#[test]
+fn two_roots_that_are_both_links_are_compared_by_their_files() {
+    let world = World::two_way();
+    for side in ["local", "mirror"] {
+        fs::remove_dir(world.at(side)).unwrap();
+        fs::create_dir_all(world.at(&format!("real-{side}"))).unwrap();
+        std::os::unix::fs::symlink(world.at(&format!("real-{side}")), world.at(side)).unwrap();
+    }
+    world.write("local/f", "x");
+    assert_eq!(
+        world.stdout(&["push"]),
+        "Differences:\n+ $ROOT/mirror/f\n\n"
+    );
+}
+
+#[test]
+fn a_linked_root_that_leads_to_a_folder_holding_the_other_side_is_refused_as_nested() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/top/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    world.write("top/local/f", "x");
+    fs::remove_dir(world.at("mirror")).unwrap();
+    std::os::unix::fs::symlink(world.at("top"), world.at("mirror")).unwrap();
+    let out = world.stdout(&["push", "--apply", "--yes"]);
+    assert!(out.contains("nested"), "{out}");
+    assert_eq!(world.read("top/local/f"), "x");
+}
