@@ -3,7 +3,7 @@
 //! behind. A preview draws it, a run applies it whole, and a person can apply
 //! any of its rows alone, in the run's direction or against it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 
@@ -366,8 +366,9 @@ pub fn record_synced(state: &mut SyncState, direction: Direction, change: &Chang
 
 /// Applies `rows`, one file at a time, in `direction`: a whole run's, or the
 /// ones a person picked, whichever way they picked to send them. `mappings`
-/// are the rows' owners, oriented for `direction`. A pull first copies each
-/// file or link it will replace or remove into a backup, at its full path.
+/// are the rows' owners, oriented for `direction`. A pull copies each file or
+/// link into a backup before it replaces or removes it, and leaves alone one it
+/// could not save.
 pub fn apply_rows(
     config: &Config,
     direction: Direction,
@@ -376,28 +377,16 @@ pub fn apply_rows(
     state: &mut SyncState,
 ) -> Report {
     let mut report = Report::default();
-
-    if direction == Direction::Pull {
-        let root = new_backup_root(config);
-        let mut backed_up = false;
-        for row in rows {
-            let dest = &row.change.dest;
-            let target = paths::join(&root, dest);
-            // A link is kept as a link, whatever it leads to.
-            let copied = if is_symlink(dest) {
-                transfer::copy_symlink(dest, &target)
-            } else if is_file(dest) {
-                transfer::copy_file(dest, &target)
-            } else {
-                continue;
-            };
-            backed_up |= copied.is_ok();
-        }
-        if backed_up {
-            report.backup = Some(root);
-            report.purged = purge_old_backups(config);
-        }
-    }
+    let backup = (direction == Direction::Pull).then(|| new_backup_root(config));
+    let mut backed_up = false;
+    let links: Vec<String> = rows
+        .iter()
+        .map(|row| &row.change.dest)
+        .filter(|dest| is_symlink(dest))
+        .flat_map(|dest| [dest.clone(), real_path(dest)])
+        .collect();
+    // What this run has put in place, so none of it is saved as what it found.
+    let mut placed = HashSet::new();
 
     let mut touched: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     // Removals first: a file may take the place of a folder they empty.
@@ -410,23 +399,34 @@ pub fn apply_rows(
     for row in removed.into_iter().chain(written) {
         let change = &row.change;
         let mapping = &mappings[row.mapping];
-        let result = match change.kind {
-            Kind::Removed if change.directory => {
-                let _ = fs::remove_dir(&change.dest);
-                Ok(())
+        // Saved just before it is written: an earlier row may have pointed a
+        // link above it somewhere else.
+        let saved = match &backup {
+            Some(root) if !placed.contains(&real_path(&change.dest)) => {
+                back_up(&change.dest, root, &links)
             }
-            Kind::Removed => {
-                transfer::remove_file_and_prune(&change.dest, mapping.dest(), mapping.src())
-            }
-            // A mapping of one file names the content, wherever its source keeps it.
-            _ if is_symlink(&change.src) && !change.rel.is_empty() => {
-                transfer::copy_symlink(&change.src, &change.dest)
-            }
-            _ if change.directory => {
-                fs::create_dir_all(&change.dest).map_err(|error| TransferError::from_io(&error))
-            }
-            _ => transfer::copy_file(&change.src, &change.dest),
+            _ => Ok(false),
         };
+        let result = saved.and_then(|saved| {
+            backed_up |= saved;
+            match change.kind {
+                Kind::Removed if change.directory => {
+                    let _ = fs::remove_dir(&change.dest);
+                    Ok(())
+                }
+                Kind::Removed => {
+                    transfer::remove_file_and_prune(&change.dest, mapping.dest(), mapping.src())
+                }
+                // A mapping of one file names the content, wherever its source keeps it.
+                _ if is_symlink(&change.src) && !change.rel.is_empty() => {
+                    transfer::copy_symlink(&change.src, &change.dest)
+                }
+                _ if change.directory => {
+                    fs::create_dir_all(&change.dest).map_err(|error| TransferError::from_io(&error))
+                }
+                _ => transfer::copy_file(&change.src, &change.dest),
+            }
+        });
         match result {
             Err(error) => report.failures.push((change.display.clone(), error)),
             Ok(()) => {
@@ -434,6 +434,7 @@ pub fn apply_rows(
                 if change.kind == Kind::Removed {
                     report.removed.push(change.display.clone());
                 } else {
+                    placed.insert(real_path(&change.dest));
                     report.written.push(change.display.clone());
                     touched
                         .entry(row.mapping)
@@ -449,8 +450,50 @@ pub fn apply_rows(
             report.hooks.extend(hook::execute(&mappings[at], &files));
         }
     }
+    if backed_up {
+        report.backup = backup;
+        report.purged = purge_old_backups(config);
+    }
     let _ = state.save();
     report
+}
+
+/// `path` with the folder holding it spelled without links.
+fn real_path(path: &str) -> String {
+    fs::canonicalize(paths::dir_name(path)).map_or_else(
+        |_| path.to_string(),
+        |dir| paths::join(&dir.to_string_lossy(), &paths::base_name(path)),
+    )
+}
+
+/// Copies what is at `dest` into the backup at `root`, a link as a link, and
+/// says whether there was anything to copy. It goes to its full path or, when
+/// that leads through one of the `links` the run replaces, to where it really
+/// is: the backup holds that link too, and a copy beneath it would be written
+/// through it.
+fn back_up(dest: &str, root: &str, links: &[String]) -> Result<bool, TransferError> {
+    let through = links
+        .iter()
+        .any(|link| dest.starts_with(&format!("{link}/")));
+    let at = if through {
+        real_path(dest)
+    } else {
+        dest.to_string()
+    };
+    let target = paths::join(root, &at);
+    let copied = if is_symlink(dest) {
+        transfer::copy_symlink(dest, &target)
+    } else if is_file(dest) {
+        transfer::copy_file(dest, &target)
+    } else {
+        return Ok(false);
+    };
+    copied.map(|()| true).map_err(|error| {
+        TransferError::Other(format!(
+            "Left as it was, the backup of '{dest}' failed: {}",
+            error.message()
+        ))
+    })
 }
 
 /// Records, for a mapping just applied whole, every file its two sides now

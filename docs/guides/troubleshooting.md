@@ -4,7 +4,7 @@
 
 - **Preview by default.** `push` and `pull` write nothing without `--apply` or a confirmed apply in the cockpit. `watch` copies to the mirror as files change.
 - **Confirmation.** An apply lists the differences, then asks `Continue? [y/N]`, and proceeds only on `y`. `-y/--yes` and `-q/--quiet` skip it; with no differences nothing is asked.
-- **Backups.** A pull first copies each file or symlink it will overwrite or remove to `$XDG_DATA_HOME/dotsync/backups/YYYYMMDDHHMMSS/` (by default under `~/.local/share`), at its full path, a symlink as a symlink. A pull that only adds files makes no backup. The 10 most recent are kept.
+- **Backups.** A pull first copies each file or symlink it will overwrite or remove to `$XDG_DATA_HOME/dotsync/backups/YYYYMMDDHHMMSS/` (by default under `~/.local/share`), at its full path, a symlink as a symlink. A file that cannot be copied there is left as it was and reported. A pull that only adds files makes no backup. The 10 most recent are kept.
 - **Atomic writes.** Files are written to a temporary file and renamed into place, keeping the source's mode. Symlinks are recreated with their target, relative or absolute.
 - **No clobbering.** A file where a directory is, or the reverse, is refused with an error.
 - **One failure does not stop the run.** A transfer error is reported for its mapping, with a hint, and the remaining mappings carry on; so does a failing hook.
@@ -31,7 +31,7 @@ A variable nothing defines also makes its mappings invalid; define it under [`[v
 
 ## Restoring from a backup
 
-A backup holds each file and symlink at its full path, so everything under your home folder goes back with one copy:
+A backup holds each file and symlink at its full path, so everything under your home folder goes back with one copy. A file reached through a link the pull replaced is held where it really was, beside the link:
 
 ```sh
 cd ~/.local/share/dotsync/backups/

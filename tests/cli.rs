@@ -789,6 +789,7 @@ fn the_later_of_two_mappings_writing_one_file_wins_however_the_folder_is_spelled
     world.write("over/x", "over");
     let out = world.stdout(&["pull", "--apply", "--yes"]);
     assert_eq!(world.read("home/.config/app/x"), "over");
+    assert!(!out.contains("Backup created"), "nothing was there: {out}");
     assert!(
         out.find("+ $XDG_CONFIG_HOME/app/x") > out.find("+ $HOME/.config/app/x"),
         "rows stay listed by path: {out}"
@@ -867,4 +868,138 @@ fn a_linked_root_that_leads_to_a_folder_holding_the_other_side_is_refused_as_nes
     let out = world.stdout(&["push", "--apply", "--yes"]);
     assert!(out.contains("nested"), "{out}");
     assert_eq!(world.read("top/local/f"), "x");
+}
+
+/// The backup a world's one pull made, holding each path in full.
+fn backup_of(world: &World) -> String {
+    let root = world.at("data/dotsync/backups");
+    let mut backups: Vec<_> = fs::read_dir(&root).unwrap().flatten().collect();
+    assert_eq!(backups.len(), 1);
+    backups.remove(0).path().to_str().unwrap().to_string()
+}
+
+fn link(target: &str, at: &str) {
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[test]
+fn a_file_behind_a_link_the_pull_replaces_is_saved_whichever_of_the_two_is_written_first() {
+    let inner = "[[pull.mappings]]\nsrc = \"$ROOT/nvim\"\ndest = \"$ROOT/local/nvim\"\n\n";
+    let outer = "[[pull.mappings]]\nsrc = \"$ROOT/conf\"\ndest = \"$ROOT/local\"\n\n";
+    for inner_first in [true, false] {
+        for absolute in [true, false] {
+            let config = if inner_first {
+                format!("{inner}{outer}")
+            } else {
+                format!("{outer}{inner}")
+            };
+            let world = World::new(&config);
+            world.write("out/old/init", "PRECIOUS");
+            world.write("out/new/init", "NEWDIR");
+            world.write("nvim/init", "from the mirror");
+            fs::create_dir_all(world.at("conf")).unwrap();
+            let old = if absolute {
+                world.at("out/old")
+            } else {
+                "../out/old".to_string()
+            };
+            link(&old, &world.at("local/nvim"));
+            link(&world.at("out/new"), &world.at("conf/nvim"));
+            let case = format!("inner first = {inner_first}, absolute = {absolute}");
+
+            let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+            let backup = backup_of(&world);
+            let saved = |rel: &str| format!("{backup}{}", world.at(rel));
+            let mut overwritten = 0;
+            for (file, held) in [("out/old/init", "PRECIOUS"), ("out/new/init", "NEWDIR")] {
+                if world.read(file) != held {
+                    overwritten += 1;
+                    let copy = fs::read_to_string(saved(file));
+                    assert_eq!(copy.ok().as_deref(), Some(held), "{case}: {file}: {out}");
+                }
+            }
+            assert_eq!(overwritten, 1, "{case}: {out}");
+            assert_eq!(
+                fs::read_link(saved("local/nvim")).unwrap().to_str(),
+                Some(old.as_str()),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_orphan_reached_through_a_link_the_pull_replaces_is_saved_before_it_is_removed() {
+    for absolute in [true, false] {
+        let world = World::new(
+            "[vars]\nXDG_CONFIG_HOME_MIRROR = \"$ROOT/mirror\"\n\n[[sync.xdg_config]]\nonly = [\"x\"]\n",
+        );
+        world.write("mirror/x/f", "v1");
+        world.run(&["pull", "--apply", "--yes"]);
+        let local = world.at("home/.config/x");
+        fs::remove_dir_all(&local).unwrap();
+        world.write("out/old/f", "PRECIOUS");
+        fs::create_dir_all(world.at("out/new")).unwrap();
+        let old = if absolute {
+            world.at("out/old")
+        } else {
+            "../../out/old".to_string()
+        };
+        link(&old, &local);
+        fs::remove_dir_all(world.at("mirror/x")).unwrap();
+        link(&world.at("out/new"), &world.at("mirror/x"));
+
+        let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+        let backup = backup_of(&world);
+        if !world.exists("out/old/f") {
+            let copy = fs::read_to_string(format!("{backup}{}", world.at("out/old/f")));
+            assert_eq!(copy.ok().as_deref(), Some("PRECIOUS"), "{out}");
+        }
+        assert_eq!(
+            fs::read_link(format!("{backup}{local}")).unwrap().to_str(),
+            Some(old.as_str()),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn the_backup_of_a_file_two_mappings_write_holds_what_the_pull_found() {
+    let world = World::new(
+        "[[pull.mappings]]\nsrc = \"$ROOT/base\"\ndest = \"$ROOT/local\"\n\n\
+         [[pull.mappings]]\nsrc = \"$ROOT/over\"\ndest = \"$ROOT/local\"\n",
+    );
+    world.write("local/x", "found");
+    world.write("base/x", "base");
+    world.write("over/x", "over");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("local/x"), "over");
+    let copy = format!("{}{}", backup_of(&world), world.at("local/x"));
+    assert_eq!(fs::read_to_string(copy).unwrap(), "found");
+}
+
+#[test]
+fn a_file_whose_backup_fails_is_neither_overwritten_nor_removed_and_is_reported() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n",
+    );
+    world.write("local/changed", "mine");
+    world.write("local/gone", "mine");
+    world.write("mirror/changed", "theirs");
+    world.write("mirror/new", "theirs");
+    // A file where the backups folder goes, so nothing can be saved.
+    world.write("data/dotsync/backups", "");
+
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+
+    assert_eq!(world.read("local/changed"), "mine", "{out}");
+    assert_eq!(world.read("local/gone"), "mine", "{out}");
+    assert_eq!(world.read("local/new"), "theirs", "{out}");
+    for file in ["changed", "gone"] {
+        let failed = format!("backup of '<root>/local/{file}' failed");
+        assert!(out.contains(&failed), "{out}");
+    }
+    assert!(!out.contains("Backup created"), "{out}");
 }
