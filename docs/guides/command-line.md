@@ -1,7 +1,7 @@
 # Running dotsync from the command line
 
-Every command previews by default.
-Nothing is written until you pass `--apply` (`-a`), or confirm an apply in the [cockpit](cockpit.md).
+`push` and `pull` preview by default: no file is written until you pass `--apply` (`-a`), or confirm an apply in the [cockpit](cockpit.md).
+`--create-dest` creates missing destination directories even in a preview, and `watch` copies changes as they happen, with no preview.
 
 ## Commands
 
@@ -38,7 +38,7 @@ dotsync diff '*.lua'                    # only the Lua files
 | `-a, --apply` | Apply; without it the command previews. |
 | `--dry-run` | Preview explicitly; wins over `--apply`. |
 | `-y, --yes` | Skip the confirmation and the create-destination prompts. |
-| `--create-dest` | Create missing destination directories. |
+| `--create-dest` | Create missing destination directories, in a preview too. |
 | `--force-hooks` | Run hooks even when no file changed. |
 | `--fetch` | Ask the mirror's git remote first, so "behind" is true as of now. |
 | `-c, --config PATH` | Use another configuration file. |
@@ -51,11 +51,10 @@ dotsync diff '*.lua'                    # only the Lua files
 | `-v, --verbose` | Every section: options, variables, legends, mappings. |
 | `-q, --quiet` | Drops the differences; also skips the confirmation. |
 | `--legend`, `--show-mappings`, `--show-env`, `--show-options` | One extra section each. |
-| `--only-diff`, `--only-config`, `--only-mappings` | Just that section. |
+| `--only-config`, `--only-mappings` | Just that section. |
 | `--diff-content` | A unified diff of each modified file after the differences. |
 
-`--trace` prints full error traces.
-The flags `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff` are accepted and do nothing, for scripts written for earlier versions.
+The flags `--only-diff`, `--trace`, `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff` are accepted and do nothing, for scripts written for earlier versions; the differences alone are already the default.
 
 ## Scripts and unattended runs
 

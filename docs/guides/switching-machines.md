@@ -20,7 +20,7 @@ When the mirror is a git repository, a line above the rows says what to do to it
 | `differs` | the copies differ and nothing says which side moved | nothing: read the diff, then `p` or `l` |
 
 dotsync knows which side moved because it records each file's content when it syncs it, under `$XDG_STATE_HOME/dotsync/`.
-On a machine with no record yet, it asks the mirror's git history instead.
+On a machine with no record yet, it asks the mirror's git history instead, and remembers the answers in `history.json` in the same folder until the mirror's `HEAD` moves; `DOTSYNC_NO_CACHE` turns that memory off.
 
 ## 3. Sync
 

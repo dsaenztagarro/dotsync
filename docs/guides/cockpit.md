@@ -6,22 +6,24 @@ When it does not open, and how to stop it opening, is in [the command line guide
 
 ```
 dotsync  >  status                                   1 push . 2 pull . 1 conflict
-+ 4 files . DRIFT . mappings . config ------------------------------------------+
++ 4 files . DRIFT . mappings . config -------------------------------------------+
 | ! the mirror is 2 commits behind origin/main -- pull the repository first      |
-|   [ ] conflict $XDG_CONFIG_HOME/zsh/.zshrc                                     |
-|   [ ] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                                |
-| > [ ] pull     $XDG_CONFIG_HOME/nvim/init.lua                                  |
-|   [ ] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh                            |
-+-------------------------------------------------------------------------------+
-+ detail . d closes ------------------------------------------------------------+
+|   [-] conflict $XDG_CONFIG_HOME/zsh/.zshrc                                     |
+|   [-] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                                |
+| > [-] pull     $XDG_CONFIG_HOME/nvim/init.lua                                  |
+|   [-] pull     $XDG_CONFIG_HOME/zsh/remote-only.zsh                            |
++--------------------------------------------------------------------------------+
++ detail . d closes -------------------------------------------------------------+
 | path     $XDG_CONFIG_HOME/nvim/init.lua                                        |
 | lean     pull -- the mirror is ahead; a pull would carry it to the machine     |
 | why      the mirror changed since the last sync                                |
+| mapping  config  nvim                                                          |
+|                                                                                |
 | diff     @@ -1 +1,2 @@                                                         |
 |           set number                                                           |
 |          +set relativenumber                                                   |
-+-------------------------------------------------------------------------------+
-  j/k  move   space  tick   a  apply   p/l  send   /  filter   ?  keys
++--------------------------------------------------------------------------------+
+  j/k  move    _  tick    a  apply    p/l  send    /  filter    ?  keys
 ```
 
 ## 1. Pick a view
@@ -29,7 +31,7 @@ dotsync  >  status                                   1 push . 2 pull . 1 conflic
 The header names the command and counts the changes, or how many files lean each way.
 The main panel's title names the views; the current one is in capitals.
 
-- `status` opens on **Drift**: every file of a two-way mapping the two sides disagree on, with the way it leans and why. See [switching machines](switching-machines.md).
+- `status` opens on **Drift**: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
 - `diff`, `push` and `pull` open on **Changes**: every addition, modification and removal of that run, and on a pull the orphans an `only` filter left behind.
 - **Mappings** shows each mapping by scope: the root both sides live under is a column (`config` is `$XDG_CONFIG_HOME` and `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the same path again.
 - **Config** shows the resolved options, each variable with its value and where that came from, the mirror's git repositories, and the hooks a run would fire.
@@ -38,10 +40,11 @@ The main panel's title names the views; the current one is in capitals.
 
 The detail panel follows the cursor: the path, its kind or lean, the mapping, and for a file the unified diff.
 `d` hides and shows it; `enter` gives it the whole screen, scrollable, and `esc` returns.
+There `space` ticks the file and opens the next one, `J` and `K` step between files, and the title shows whether the file is ticked.
 
 ## 3. Apply
 
-1. Tick rows with `space`.
+1. Tick rows with `space`: `[-]` becomes `[x]`.
 2. `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row.
 3. The confirmation says how many files go each way and how many are left alone; only `y` proceeds.
 
@@ -56,12 +59,15 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 | Key | Action |
 | --- | --- |
 | `j` / `k`, arrows | move |
+| `pgup` / `pgdn` | move a page |
 | `g` / `G`, `home` / `end` | first / last row |
 | `tab` / `shift+tab`, `1`-`4` | next / previous view, or a view by number |
 | `/` | filter; `enter` keeps the query, `esc` clears it |
+| `n` / `N` | with a filter kept, the next / previous match, wrapping |
 | `d` | hide or show the detail panel |
 | `enter` | the detail full screen; `esc` returns |
-| `space` | tick the row |
+| `J` / `K` | in the full screen, the next / previous row |
+| `space` | tick the row and move to the next, in the list and in the full screen |
 | `a` / `A` | apply the ticked rows (or the cursor's) / every row |
 | `r` | Changes: apply against the run's direction |
 | `p` / `l` | Drift: push / pull the row |
@@ -72,6 +78,6 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 ## Colour and glyphs
 
 The colours come from the shared terminal design system, in truecolor or 256 colours as the terminal claims, and none when `NO_COLOR` is set.
-Marks are plain characters unless `[ui] glyphs` says otherwise; see [the configuration guide](configuration.md#6-adjust-how-it-looks).
+Every mark, the ticks, the footer's enter (`>`) and space (`_`) caps and the loading spinner included, is a plain character unless `[ui] glyphs` says otherwise; see [the configuration guide](configuration.md#6-adjust-how-it-looks).
 
 How the cockpit works inside: [the cockpit explainer](../architecture/tui-cockpit.md).

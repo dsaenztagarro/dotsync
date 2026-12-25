@@ -16,7 +16,7 @@ It continues the Ruby gem ([`dotsync-ruby`](https://github.com/dsaenztagarro/dot
 - **Two-way mappings** from one line per path: `[[sync.home]]`, `[[sync.xdg_config]]` and the other XDG shorthands.
 - **Drift at a glance**: `dotsync status` says which files to push, which to pull, and which changed on both sides.
 - **Any file alone, either way**, from the cockpit or with `dotsync push <path>` / `dotsync pull <path>`.
-- **Safe by default**: every command previews until you pass `--apply`, a pull backs up what it overwrites, and an invalid mapping is always reported, never silently skipped.
+- **Safe by default**: `push` and `pull` write no file until you pass `--apply` or confirm in the cockpit, a pull backs up what it overwrites, and an invalid mapping is always reported, never silently skipped.
 - **Filters and hooks**: `force`, `only` and `ignore` with globs, and commands that run after a sync.
 - **One configuration for many machines**: a shared base with `include`, read in place from your dotfiles repository with `source`.
 - **Live watch**: `dotsync watch` copies changes to the mirror as you make them.
@@ -47,6 +47,7 @@ dotsync --version
 If `--version` prints an older version, an earlier dotsync comes first on your `PATH`: `which -a dotsync` finds it, and `gem uninstall dotsync -a -x` removes the Ruby gem.
 
 At runtime it needs only `git`, and only when the mirror is a git repository.
+Not there yet: a Homebrew tap, and a notice when a new version is out.
 
 ## Quick start
 

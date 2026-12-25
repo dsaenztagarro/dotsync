@@ -188,6 +188,7 @@ dotfiles/xdg_config_home/dotsync/
 ```toml
 [ui]
 glyphs = "nerd"   # "ascii" (default), "unicode" or "nerd" (needs a Nerd Font)
+                  # it also draws the ticks, the key caps and the spinner
 
 [icons]           # override single marks; "" hides one
 force   = "!"     # force enabled
@@ -206,12 +207,12 @@ diff_removals      = 88
 ```
 
 Without `[colors]`, the cockpit takes the design system's colours and the plain output the defaults above.
-Colour is never written to a pipe, nor when `NO_COLOR` is set.
+The change colours are never written to a pipe, nor when `NO_COLOR` is set; the variable names in the plain mappings table and invalid paths are coloured even then.
 
 ## Rules worth knowing
 
 - **Keys are strict**: an unknown key is an error naming it and the keys valid there, so a typo such as `ingore` cannot sync the files it meant to exclude.
-- **Environment variables** dotsync reads: `DOTSYNC_CONFIG` (configuration path), `NO_COLOR`, `DOTSYNC_NO_TUI` (never open the cockpit), and every variable your mappings name.
+- **Environment variables** dotsync reads: `DOTSYNC_CONFIG` (configuration path), `NO_COLOR`, `DOTSYNC_NO_TUI` (never open the cockpit), `DOTSYNC_NO_CACHE` (walk the mirror's history on every drift read instead of remembering its answers), and every variable your mappings name.
 - Why the configuration is this strict: [ADR 0009](../architecture/decisions/0009-a-configuration-is-self-contained-and-strict.md). How it is resolved: [config resolution](../architecture/config-resolution.md).
 
 ## Recipes
