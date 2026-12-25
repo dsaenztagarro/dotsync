@@ -21,9 +21,21 @@ It continues the Ruby gem ([`dotsync-ruby`](https://github.com/dsaenztagarro/dot
 - **One configuration for many machines**: a shared base with `include`, read in place from your dotfiles repository with `source`.
 - **Live watch**: `dotsync watch` copies changes to the mirror as you make them.
 
-## Install
+## Installation
 
-Prebuilt binaries are not published yet. Building needs a Rust toolchain and SSH access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) crate.
+Every release carries a binary for Apple Silicon, with a checksum:
+
+```sh
+dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
+base=https://github.com/dsaenztagarro/dotsync/releases/latest/download
+curl -fsSLO --output-dir /tmp "$base/dotsync-aarch64-apple-darwin.tar.gz"
+curl -fsSLO --output-dir /tmp "$base/dotsync-aarch64-apple-darwin.tar.gz.sha256"
+(cd /tmp && shasum -a 256 -c dotsync-aarch64-apple-darwin.tar.gz.sha256)
+mkdir -p "$dir" && tar -C "$dir" -xzf /tmp/dotsync-aarch64-apple-darwin.tar.gz
+```
+
+On any other platform, or to build a branch, install from a clone.
+Building needs a Rust toolchain and SSH access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) crate.
 
 ```sh
 git clone https://github.com/dsaenztagarro/dotsync.git
@@ -89,12 +101,8 @@ An existing configuration from the Ruby or Go version is read as it is, with thr
 
 ## Development
 
-```sh
-make gate        # fmt, clippy, test, build: what CI runs
-make install     # build and install the release binary
-make parity      # compare output and written files with an older dotsync (DOTSYNC_ORACLE)
-make design      # vendor the token set from ../dotsync-ds
-```
+`make help` lists the targets, and the [`Makefile`](Makefile) is what each one does; `make gate` is the full ship gate, the same target CI runs.
+Releases follow the [releasing guide](docs/guides/releasing.md).
 
 [`AGENTS.md`](AGENTS.md) holds the architecture, the contributor workflow and the design rules; [`docs/architecture/`](docs/architecture) holds the decision records and the how-it-works explainers.
 

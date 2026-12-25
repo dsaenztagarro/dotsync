@@ -31,10 +31,14 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0001](0001-record-decisions-as-adrs.md) | Record architecture decisions as ADRs | Accepted |
 | [0002](0002-rewrite-in-go-as-a-single-binary.md) | Rewrite dotsync in Go as a single binary | Superseded by 0006 |
 | [0003](0003-interactive-tui-as-an-additive-tty-only-layer.md) | The interactive TUI is an additive, TTY-only, read-only layer | Superseded by 0007 |
-| [0004](0004-resolve-the-layout-per-frame-from-content-and-viewport.md) | Resolve the cockpit's layout per frame from content and viewport | Accepted |
+| [0004](0004-resolve-the-layout-per-frame-from-content-and-viewport.md) | Resolve the cockpit's layout per frame from content and viewport | Accepted; its panel sizing superseded by 0012 |
 | [0005](0005-show-mappings-by-scope-not-by-repeated-root.md) | Show mappings by scope, not by repeated root | Accepted |
 | [0006](0006-port-to-rust-on-the-shared-terminal-widgets.md) | Port dotsync to Rust, on the terminal widgets every client shares | Accepted |
 | [0007](0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md) | The cockpit applies, one file at a time, in either direction | Accepted |
 | [0008](0008-classify-drift-against-the-last-synced-content.md) | Classify drift against the last-synced content | Accepted |
 | [0009](0009-a-configuration-is-self-contained-and-strict.md) | A configuration is self-contained and strict | Accepted |
 | [0010](0010-check-each-views-composition-against-its-page-state.md) | Check each view's composition against its page state | Accepted |
+| [0011](0011-the-cockpit-reads-off-the-terminal-loop.md) | The cockpit reads off the terminal loop | Accepted |
+| [0012](0012-the-cursor-never-moves-the-list.md) | The cursor never moves the list | Accepted |
+| [0013](0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md) | The drift read lists rows before the history answers, and remembers its answers | Accepted |
+| [0014](0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md) | The release binary is built and gated on an Apple Silicon Mac | Accepted |

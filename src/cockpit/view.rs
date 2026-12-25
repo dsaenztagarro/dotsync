@@ -7,7 +7,7 @@ use cli_ui::blocking::render_blocking;
 use cli_ui::panel::render_panel_state;
 use cli_ui::search::{highlight, title_with_query};
 use cli_ui::{
-    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, bordered, footer_hints,
+    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, bordered, caveat, footer_hints,
     footer_slots, render_chrome, truncate,
 };
 use ratatui::Frame;
@@ -24,7 +24,7 @@ use crate::engine::Kind;
 use crate::error::{ConfigError, ConfigErrorKind};
 use crate::plan::Row;
 use crate::ui::components::{
-    Flags, caveat, change_count, change_mark, diff_line, flag_gutter, lean_word, path_cell, tick,
+    Flags, change_count, change_mark, diff_line, flag_gutter, lean_word, path_cell, tick,
     truncate_middle, width,
 };
 use crate::ui::{MIN_WIDTH, Palette, tokens};
@@ -52,7 +52,11 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let described = selected_name(app);
     let title = match (&app.mode, &described) {
         (Mode::Describe { .. }, Some(name)) => {
-            format!("{}  ›  {}", app.snapshot.command, truncate(name, 40))
+            format!(
+                "{}  ›  {}",
+                app.snapshot.command,
+                truncate(name, 40, palette)
+            )
         }
         _ => app.snapshot.command.clone(),
     };
@@ -64,10 +68,6 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     } else {
         header_marks(app, palette)
     };
-    let trailing_width: usize = trailing.iter().map(Span::width).sum::<usize>() + 1;
-    let fixed = lead + trailing_width;
-    let context = (fixed + width(&app.snapshot.config_path) <= area.width as usize)
-        .then(|| app.snapshot.config_path.clone());
     let hints = match &app.mode {
         _ if app.search.active => footer_hints(&[("enter", "keep"), ("esc", "clear")], palette),
         Mode::Confirm { .. } => {
@@ -84,8 +84,8 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         Chrome {
             brand: "dotsync",
             title: &title,
-            context: context.as_deref(),
-            trailing: (fixed <= area.width as usize + 4).then_some(trailing),
+            context: Some(&app.snapshot.config_path),
+            trailing: Some(trailing),
             notification: app.notification.as_ref(),
             hints,
         },
@@ -123,12 +123,7 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     } else {
         Vec::new()
     };
-    let pane_width = if beside {
-        let widest = lines.iter().map(Line::width).max().unwrap_or(0);
-        (widest.max(20) + 4).min(cap) as u16
-    } else {
-        body.width
-    };
+    let pane_width = if beside { cap as u16 } else { body.width };
     let fixed = 2
         + shown_caveats(app, tall).len() as u16
         + u16::from(tall && app.current() == Tab::Mappings);
@@ -196,10 +191,13 @@ enum Pane {
     Below,
 }
 
-/// Where the list and the detail go. Beside, the detail takes its own width
-/// and hugs its rows while the list keeps the body's height. Below, both hug
-/// their rows; when they cannot, the list keeps five rows and the detail is
-/// cut, and a detail left with no row of its own is not drawn.
+/// Where the list and the detail go. The list's region depends on the body
+/// and its row count only, never on the selected row, so moving the cursor
+/// never moves the list (ADR 0012). Beside, the detail takes the width given
+/// to it and hugs its rows while the list keeps the body's height. Below, the
+/// list hugs its rows up to half the body, never fewer than five, and the
+/// detail hugs its rows in what is left; a detail left with no row of its own
+/// is not drawn.
 fn split(
     body: Rect,
     pane: Option<Pane>,
@@ -224,11 +222,7 @@ fn split(
         }
         Some(Pane::Below) => {
             let cap = body.height.saturating_sub(fixed).max(1);
-            let keep = rows.min(if rows > 4 { 5 } else { rows });
-            let mut shown = rows.min(cap.saturating_sub(pane_wanted));
-            if shown < keep {
-                shown = keep.min(cap);
-            }
+            let shown = rows.min((cap / 2).max(5)).min(cap);
             let pane_height = pane_wanted.min(body.height.saturating_sub(fixed + shown));
             if pane_height < 3 {
                 return (body, None);
@@ -253,7 +247,9 @@ fn split(
 fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
     let snapshot = &app.snapshot;
     let mut parts: Vec<Span<'static>> = Vec::new();
-    if let Some(drift) = &snapshot.drift {
+    // Before the first read lands only the configuration's own facts are known.
+    if !app.landed {
+    } else if let Some(drift) = &snapshot.drift {
         for lean in [Lean::Push, Lean::Pull, Lean::Conflict, Lean::Unknown] {
             let count = drift.count(lean);
             if count > 0 {
@@ -304,7 +300,8 @@ fn header_counts(app: &App, palette: &Palette) -> Vec<Span<'static>> {
 fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
     let snapshot = &app.snapshot;
     let mut spans = Vec::new();
-    if let Some(drift) = &snapshot.drift {
+    if !app.landed {
+    } else if let Some(drift) = &snapshot.drift {
         for lean in [Lean::Push, Lean::Pull, Lean::Conflict, Lean::Unknown] {
             let count = drift.count(lean);
             if count > 0 {
@@ -329,7 +326,9 @@ fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
         );
     }
     if snapshot.invalid_count() > 0 {
-        spans.push(Span::styled(" · ", palette.muted()));
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", palette.muted()));
+        }
         spans.push(Span::styled(
             format!(
                 "{} {} invalid",
@@ -449,7 +448,11 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
     // have counted nothing, so neither shows a number or the rows of the
     // read before.
     let outcome = if app.loading {
-        Some(("loading".to_string(), palette.muted(), PanelState::Loading))
+        Some((
+            "loading".to_string(),
+            palette.muted(),
+            PanelState::Loading { tick: app.tick },
+        ))
     } else {
         app.failure.clone().map(|failure| {
             let glyph = palette.glyph(crate::ui::tokens::GLYPH_LEVEL_ERROR);
@@ -505,7 +508,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
             .iter()
             .map(|text| {
                 caveat(
-                    &truncate(text, inner.width.saturating_sub(2) as usize),
+                    &truncate(text, inner.width.saturating_sub(2) as usize, palette),
                     palette,
                 )
             })
@@ -868,7 +871,7 @@ impl MappingsLayout {
         };
         let (path, dest) = if self.scoped() {
             let from = spans.len();
-            let label = truncate(&row.scope.label, self.scope.saturating_sub(2));
+            let label = truncate(&row.scope.label, self.scope.saturating_sub(2), palette);
             let quiet = row.scope.label.contains('→');
             spans.push(Span::styled(
                 label,
@@ -1115,7 +1118,7 @@ fn drift_owner<'a>(app: &'a App, row: &DriftRow) -> Option<&'a MappingView> {
 /// Everything known about the selected row: what it is, which mapping it
 /// belongs to, and for a file, what would change inside it. A path is cut in
 /// its middle to `max` cells. `full` adds the two files a row stands for.
-fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<'static>> {
+fn detail(app: &App, palette: &Palette, max: usize, full: bool) -> Vec<Line<'static>> {
     let plain = Style::default();
     let room = max.saturating_sub(LABEL);
     let path = |app: &App, path: &str| truncate_middle(&app.snapshot.short(path), room);
@@ -1273,18 +1276,27 @@ fn detail(app: &mut App, palette: &Palette, max: usize, full: bool) -> Vec<Line<
             .flat_map(|line| wrapped(line, max))
             .collect();
     }
-    if let Some((diff, _)) = app.diff()
-        && !diff.lines.is_empty()
-    {
-        lines.push(Line::raw(""));
-        for (at, line) in diff.lines.iter().enumerate() {
-            let mut spans = vec![Span::styled(
-                format!("{:<LABEL$}", if at == 0 { "diff" } else { "" }),
-                palette.muted(),
-            )];
-            spans.extend(diff_line(line, palette).spans);
-            lines.push(Line::from(spans));
+    match app.diff() {
+        Some((Some(diff), _)) if !diff.lines.is_empty() => {
+            lines.push(Line::raw(""));
+            for (at, line) in diff.lines.iter().enumerate() {
+                let mut spans = vec![Span::styled(
+                    format!("{:<LABEL$}", if at == 0 { "diff" } else { "" }),
+                    palette.muted(),
+                )];
+                spans.extend(diff_line(line, palette).spans);
+                lines.push(Line::from(spans));
+            }
         }
+        // The same word the list's count slot says while its read is out.
+        Some((None, _)) => {
+            lines.push(Line::raw(""));
+            lines.push(Line::from(vec![
+                Span::styled(format!("{:<LABEL$}", "diff"), palette.muted()),
+                Span::styled("loading", palette.muted()),
+            ]));
+        }
+        _ => {}
     }
     lines
 }
@@ -1296,9 +1308,11 @@ fn render_describe(
     lines: Vec<Line<'static>>,
     palette: &Palette,
 ) {
-    let position = format!(" {} of {} ", app.cursor() + 1, app.visible().len());
-    let mut block = panel("detail", Focus::Held, palette)
-        .title_top(Line::from(Span::styled(position, palette.muted())).alignment(Alignment::Right));
+    let mut title = format!("{} of {}", app.cursor() + 1, app.visible().len());
+    if let Some(ticked) = app.cursor_ticked() {
+        title = format!("{} {title}", tick(ticked, palette).content);
+    }
+    let mut block = panel(title.clone(), Focus::Held, palette);
     let inner = block.inner(body);
     let height = inner.height as usize;
     app.clamp_scroll(lines.len(), height);
@@ -1320,7 +1334,7 @@ fn render_describe(
         );
     }
     frame.render_widget(block, body);
-    draw_title_meta(frame, body, "detail", "esc back", palette.muted());
+    draw_title_meta(frame, body, &title, "esc back", palette.muted());
     let shown: Vec<Line> = lines.into_iter().skip(scroll).take(height).collect();
     frame.render_widget(Paragraph::new(shown), inner);
 }
@@ -1397,14 +1411,14 @@ fn render_done(frame: &mut Frame, body: Rect, applied: &Applied, palette: &Palet
     let under = |text: &str, style: Style| {
         Line::from(vec![
             Span::raw(" ".repeat(8)),
-            Span::styled(truncate(text, max.saturating_sub(8)), style),
+            Span::styled(truncate(text, max.saturating_sub(8), palette), style),
         ])
     };
     let mut failures = Vec::new();
     for failure in &applied.failures {
         failures.push(Line::from(vec![
             word("failed", error.patch(bold)),
-            Span::raw(truncate(&failure.path, max.saturating_sub(8))),
+            Span::raw(truncate(&failure.path, max.saturating_sub(8), palette)),
         ]));
         failures.push(under(&failure.cause, error));
         if let Some(advice) = failure.advice {
@@ -1420,7 +1434,7 @@ fn render_done(frame: &mut Frame, body: Rect, applied: &Applied, palette: &Palet
         };
         hooks.push(Line::from(vec![
             state,
-            Span::raw(truncate(&hook.command, max.saturating_sub(8))),
+            Span::raw(truncate(&hook.command, max.saturating_sub(8), palette)),
         ]));
         if !hook.succeeded {
             for line in hook.stderr.lines() {
@@ -1496,6 +1510,15 @@ fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
         key("tab", "switch view"),
         key("d", "detail panel"),
         key("enter", "open the row"),
+        key("J/K", "next, previous file in the full view"),
+    ]);
+    if matches!(app.current(), Tab::Changes | Tab::Drift) {
+        lines.push(key(
+            "space",
+            "in the full view, tick it and open the next one",
+        ));
+    }
+    lines.extend([
         key("R", "read everything again"),
         key("f", "fetch the mirror's remote, then read again"),
         key("q", "quit"),
@@ -1646,13 +1669,14 @@ pub fn render_blocking_error(frame: &mut Frame, error: &ConfigError, palette: &P
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cockpit::app::tests::{World, press};
-    use crate::ui::{Depth, GlyphSet};
+    use crate::cockpit::app::tests::{World, press, settle};
+    use crate::ui::{Depth, Glyph, GlyphSet};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use toml::Table;
 
     fn draw(app: &mut App, palette: &Palette, width: u16, height: u16) -> Vec<String> {
+        settle(app);
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| render(frame, app, palette)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -1711,9 +1735,9 @@ mod tests {
     fn a_change_row_is_its_tick_its_mark_and_its_written_destination() {
         let (_world, mut app) = pending_push();
         let text = screen(&mut app, 100, 20);
-        assert!(text.contains("▌ [ ] + $ROOT/mirror/zshrc"), "{text}");
+        assert!(text.contains("▌ [-] + $ROOT/mirror/zshrc"), "{text}");
         assert!(
-            text.contains("  [ ] ~ $ROOT/mirror/nvim/init.lua"),
+            text.contains("  [-] ~ $ROOT/mirror/nvim/init.lua"),
             "{text}"
         );
         press(&mut app, " ");
@@ -1794,6 +1818,53 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_cursor_onto_a_long_diff_never_moves_the_list() {
+        let world = World::new();
+        let deep = "a-folder-with-a-long-name/and-another-one-inside-it";
+        for at in 0..12 {
+            world.write(&format!("local/{deep}/added{at:02}"), "x");
+        }
+        let old: Vec<String> = (0..60).map(|n| format!("line {n}")).collect();
+        let mut new = old.clone();
+        for at in (0..60).step_by(8) {
+            new[at] = format!("changed {at}");
+        }
+        world.write("mirror/long", &(old.join("\n") + "\n"));
+        world.write("local/long", &(new.join("\n") + "\n"));
+        let (_, mut app) = world.app("push");
+        let list_ends = |lines: &[String]| {
+            lines
+                .iter()
+                .position(|line| line.starts_with('┗'))
+                .expect("the list closes")
+        };
+
+        for (cols, rows) in [(80, 30), (200, 40)] {
+            press(&mut app, "g");
+            let on_short = draw(&mut app, &Palette::plain(), cols, rows);
+            press(&mut app, "G");
+            let on_long = draw(&mut app, &Palette::plain(), cols, rows);
+            assert!(
+                on_long.iter().any(|line| line.contains("changed 0")),
+                "{on_long:#?}"
+            );
+            if cols == 80 {
+                assert_eq!(list_ends(&on_short), list_ends(&on_long));
+                assert!(list_ends(&on_long) > 12, "{on_long:#?}");
+            } else {
+                let edge = |lines: &[String]| {
+                    let cells: Vec<char> = lines[2].chars().collect();
+                    cells
+                        .iter()
+                        .rposition(|&c| c == '┃')
+                        .expect("the list's right edge")
+                };
+                assert_eq!(edge(&on_short[..]), edge(&on_long[..]));
+            }
+        }
+    }
+
+    #[test]
     fn a_key_list_too_tall_for_the_body_counts_what_lies_below_and_names_no_key() {
         let (_world, mut app) = pending_push();
         press(&mut app, "?");
@@ -1827,10 +1898,54 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[1].contains(" detail · esc back "), "{}", lines[1]);
-        assert!(lines[1].contains(" 2 of 2 "), "{}", lines[1]);
+        assert!(
+            lines[1].starts_with("┏ [-] 2 of 2 · esc back "),
+            "{}",
+            lines[1]
+        );
         assert!(!lines.join("\n").contains("2 changes"));
         assert!(lines[19].contains("  esc   back"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn the_full_view_shows_whether_its_file_is_ticked() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "\n");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(
+            lines[1].starts_with("┏ [-] 1 of 2 · esc back "),
+            "{}",
+            lines[1]
+        );
+        press(&mut app, " K");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(
+            lines[1].starts_with("┏ [x] 1 of 2 · esc back "),
+            "{}",
+            lines[1]
+        );
+    }
+
+    #[test]
+    fn the_key_list_names_the_full_views_keys_and_its_tick_only_where_rows_tick() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "?");
+        let changes = screen(&mut app, 100, 40);
+        assert!(
+            changes.contains("J/K        next, previous file"),
+            "{changes}"
+        );
+        assert!(
+            changes.contains("space      in the full view, tick it"),
+            "{changes}"
+        );
+        press(&mut app, "\x1b\t?");
+        let mappings = screen(&mut app, 100, 40);
+        assert!(
+            mappings.contains("J/K        next, previous file"),
+            "{mappings}"
+        );
+        assert!(!mappings.contains("tick it"), "{mappings}");
     }
 
     #[test]
@@ -1840,7 +1955,7 @@ mod tests {
         let text = screen(&mut app, 80, 12);
         assert!(text.contains("0 changes"), "{text}");
         assert!(text.contains("Everything is in sync."), "{text}");
-        assert!(!text.contains('✖'), "{text}");
+        assert!(!text.contains("couldn't"), "{text}");
 
         let (_, mut status) = world.app("status");
         assert!(screen(&mut status, 80, 12).contains("Everything is in sync."));
@@ -1866,11 +1981,11 @@ mod tests {
         let text = lines.join("\n");
         assert!(lines[0].ends_with("1 push · 1 pull"), "{}", lines[0]);
         assert!(
-            text.contains("[ ] push     $ROOT/local/mine  only on this machine"),
+            text.contains("[-] push     $ROOT/local/mine  only on this machine"),
             "{text}"
         );
         assert!(
-            text.contains("[ ] pull     $ROOT/local/theirs  only in the mirror"),
+            text.contains("[-] pull     $ROOT/local/theirs  only in the mirror"),
             "{text}"
         );
         assert!(lines[19].contains("  p/l   send"), "{}", lines[19]);
@@ -2053,7 +2168,7 @@ mod tests {
             "a long path is cut in its middle"
         );
         assert_eq!(
-            lines[11], "  j/k    space     a       /       ?",
+            lines[11], "  j/k      _       a       /       ?",
             "every hint is its key alone"
         );
         assert!(lines.iter().all(|line| width(line) <= 40));
@@ -2083,7 +2198,7 @@ mod tests {
             "{}",
             lines[2]
         );
-        assert!(lines[3].contains("[ ] +"), "{}", lines[3]);
+        assert!(lines[3].contains("[-] +"), "{}", lines[3]);
     }
 
     #[test]
@@ -2205,7 +2320,7 @@ mod tests {
         let (_world, mut app) = pending_push();
         press(&mut app, "/z");
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
-        assert!(lines[19].contains("enter") && lines[19].contains("keep"));
+        assert!(lines[19].contains(" >  keep"));
         assert!(lines[19].contains("esc") && lines[19].contains("clear"));
         assert!(lines[1].contains("· /z▊"), "{}", lines[1]);
     }
@@ -2239,8 +2354,75 @@ mod tests {
         app.loading = true;
         let text = screen(&mut app, 100, 20);
         assert!(text.contains(" changes · loading "), "{text}");
-        assert!(text.contains("⠋ loading…"), "{text}");
-        assert!(!text.contains("[ ]"), "{text}");
+        assert!(text.contains("| loading."), "{text}");
+        assert!(!text.contains("[-]"), "{text}");
+    }
+
+    #[test]
+    fn the_loading_spinner_turns_with_the_tick_in_the_set_the_person_chose() {
+        let (_world, mut app) = pending_push();
+        app.loading = true;
+        for (set, first, second) in [
+            (GlyphSet::Ascii, "| loading.", "/ loading."),
+            (GlyphSet::Unicode, "⠋ loading…", "⠙ loading…"),
+            (
+                GlyphSet::Nerd,
+                "\u{f0a9e} loading\u{f01d8}",
+                "\u{f0a9f} loading\u{f01d8}",
+            ),
+        ] {
+            let palette = Palette::new(Depth::Plain, set, &Table::new());
+            for (tick, frame) in [(0, first), (1, second)] {
+                app.tick = tick;
+                let text = draw(&mut app, &palette, 100, 20).join("\n");
+                assert!(text.contains(frame), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_cockpit_opens_on_a_loading_list_before_its_first_read_returns() {
+        let world = World::new();
+        world.write("local/zshrc", "x");
+        let session = world.session("status");
+        let mut app = App::waiting(session.pending());
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        let text = lines.join("\n");
+        assert!(text.contains(" drift · loading "), "{text}");
+        assert!(text.contains("| loading."), "{text}");
+        assert!(!text.contains("zshrc"), "{text}");
+        assert!(
+            !lines[0].contains("in sync"),
+            "no result is claimed: {}",
+            lines[0]
+        );
+        let mut narrow = App::waiting(session.pending());
+        let header = &draw(&mut narrow, &Palette::plain(), 40, 20)[0];
+        assert!(!header.contains("in sync"), "{header}");
+        assert!(lines[19].contains("q    quit"), "{}", lines[19]);
+    }
+
+    #[test]
+    fn a_row_whose_content_difference_has_not_arrived_says_loading_in_the_pane() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "j");
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal
+            .draw(|frame| render(frame, &mut app, &Palette::plain()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains("diff     loading"), "{text}");
+        assert!(!text.contains("@@"), "drawing read no file: {text}");
+
+        let arrived = screen(&mut app, 100, 20);
+        assert!(arrived.contains("@@ -1 +1,2 @@"), "{arrived}");
+        assert!(!arrived.contains("diff     loading"), "{arrived}");
     }
 
     #[test]
@@ -2250,7 +2432,7 @@ mod tests {
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         let text = lines.join("\n");
         assert!(text.contains(" changes · x count unknown "), "{text}");
-        assert!(text.contains("✖ couldn't read the two sides"), "{text}");
+        assert!(text.contains("x couldn't read the two sides"), "{text}");
         assert!(text.contains("mirror/nvim: Permission denied"), "{text}");
         assert!(!text.contains("everything is in sync"), "{text}");
         assert!(!text.contains("changes · 0"), "{text}");
@@ -2287,9 +2469,9 @@ mod tests {
                 at(&mut app, 30)
             ],
             [
-                "  j/k   move     space  tick       a    apply      /    filter     ?    keys",
-                "  j/k   move space  tick   a    do     /    find   ?    keys",
-                "  j/k    space     a       /       ?",
+                "  j/k   move       _    tick       a    apply      /    filter     ?    keys",
+                "  j/k   move   _    tick   a    do     /    find   ?    keys",
+                "  j/k      _       a       /       ?",
                 "  j/k      a       ?",
             ]
         );
@@ -2371,11 +2553,25 @@ mod tests {
                     .split_whitespace()
                     .filter(|w| *w != "·")
                     .step_by(2)
+                    .map(key_word)
                     .collect();
                 out.push(format!("footer {}", keys.join(" ")));
             }
         }
         out
+    }
+
+    /// The word for a key cap, whichever glyph set drew it: a page draws its
+    /// caps in one set and the frame in another.
+    fn key_word(cap: &str) -> &str {
+        let drawn = |glyph: Glyph| [glyph.nerd, glyph.unicode, glyph.ascii].contains(&cap);
+        if drawn(tokens::GLYPH_KEY_ENTER) {
+            "enter"
+        } else if drawn(tokens::GLYPH_KEY_SPACE) {
+            "space"
+        } else {
+            cap
+        }
     }
 
     /// The page's grid and the size it was drawn at.
@@ -2438,6 +2634,7 @@ mod tests {
     fn the_changes_view_has_the_regions_nesting_and_row_order_of_its_page_state() {
         let world = World::new();
         let deep = "a-folder-with-a-long-name/and-another-one-inside-it";
+        // As many changes as the page's sample, so the list fits as it does there.
         for at in 0..10 {
             world.write(&format!("local/{deep}/added{at:02}"), "x");
         }
@@ -2474,11 +2671,20 @@ mod tests {
         let deep = "a-folder-with-a-long-name/and-another-one-inside-it/and-a-third";
         world.write(&format!("local-{deep}/f"), "x");
         world.write(&format!("mirror-{deep}/f"), "y");
+        // As many mappings as the page's sample, so the list outgrows its panel as it does there.
+        let mut more = String::new();
+        for n in 0..26 {
+            world.write(&format!("mirror{n:02}/f"), "x");
+            std::fs::create_dir_all(world.at(&format!("local{n:02}"))).unwrap();
+            more.push_str(&format!(
+                "\n[[sync.mappings]]\nlocal = \"$ROOT/local{n:02}\"\nremote = \"$ROOT/mirror{n:02}\"\n"
+            ));
+        }
         let session = world.configured(
             "pull",
             &format!(
                 "force = true\nignore = [\"lazy-lock.json\"]\nhooks = {{ post_pull = \"true\" }}\n\n\
-                 [[sync.mappings]]\nlocal = \"$ROOT/local-{deep}\"\nremote = \"$ROOT/mirror-{deep}\"\n"
+                 [[sync.mappings]]\nlocal = \"$ROOT/local-{deep}\"\nremote = \"$ROOT/mirror-{deep}\"\n{more}"
             ),
         );
         let mut app = App::new(session.snapshot(false).unwrap());
@@ -2507,13 +2713,13 @@ mod tests {
     }
 
     #[test]
-    fn the_composition_check_ignores_colour_and_padding() {
+    fn the_composition_check_ignores_colour_padding_and_the_glyph_set() {
         let tight = vec![
             "dotsync  ›  pull".to_string(),
             "┌ 2 changes · CHANGES ─┐".to_string(),
             "│▌ [ ] + a│".to_string(),
             "└──┘".to_string(),
-            " j/k  move  ·   ?  keys".to_string(),
+            " j/k  move  ·   ⎵  tick  ·   ?  keys".to_string(),
         ];
         let loose = vec![
             "dotsync  ›  push        1 added".to_string(),
@@ -2521,7 +2727,7 @@ mod tests {
             "┃ ▌ [ ] ~ b            ┃".to_string(),
             "┃   [ ] ~ c            ┃".to_string(),
             "┗━━━━━━━━━┛".to_string(),
-            "  j/k   move      ?    keys".to_string(),
+            "  j/k   move      _    tick      ?    keys".to_string(),
         ];
         assert_eq!(outline(&tight), outline(&loose));
     }

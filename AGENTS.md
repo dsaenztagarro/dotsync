@@ -31,11 +31,8 @@ It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dots
 ## Common Commands
 
 ```bash
-# gate:    make gate                     # fmt + clippy + test + build, what CI runs
-# build:   make build                    # target/release/dotsync
-# install: make install                  # into $XDG_BIN_HOME (or ~/.local/bin)
-# parity:  make parity                   # differential harness vs an older dotsync (DOTSYNC_ORACLE)
-# design:  make design                   # vendor the token set from ../dotsync-ds and regenerate src/ui/tokens.rs
+# gate:    make gate                     # the ship gate, what CI runs
+# targets: make help                     # every other target; the Makefile is what each does
 # test:    cargo test                    # a single check by hand; no make alias for it
 # run:     cargo run -- <command> [flags]
 ```
@@ -153,12 +150,8 @@ When a change has a runtime surface, **drive it and observe the behavior** befor
 ## CI / gate
 
 Before a change ships, `make gate` must be green (also what the `sdlc` plugin's build and review steps defer to).
-It is the single definition of the gate — CI runs the same target — and it covers:
-
-- `cargo fmt --all -- --check` passes.
-- `cargo clippy --all-targets --locked -- -D warnings` passes.
-- `cargo test --locked` passes: the module tests, the binary's end-to-end tests, and the token module check.
-- `cargo build --locked` compiles.
+It is the single definition of the gate: its checks are the `gate` target in the [`Makefile`](Makefile), and CI runs that target.
+CI runs on Linux only; macOS is gated when a release is published ([releasing guide](docs/guides/releasing.md), [ADR 0014](docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md)).
 
 For a change to the plain output or to what a run writes, additionally: `make parity` passes against an older dotsync.
 It is not part of `make gate` because it needs an oracle binary, which CI does not have.

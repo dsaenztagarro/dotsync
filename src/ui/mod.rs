@@ -12,7 +12,7 @@
 pub mod components;
 pub mod tokens;
 
-use cli_ui::Theme;
+use cli_ui::{Glyphs, Theme};
 use ratatui::style::{Color, Modifier, Style};
 use toml::{Table, Value};
 
@@ -26,7 +26,6 @@ use crate::render::{Colors, Icons};
 /// surface must spell the same way. A widget every terminal client needs
 /// belongs in `cli_ui`.
 pub const INVENTORY: &[&str] = &[
-    "caveat",
     "change_count",
     "change_mark",
     "diff_line",
@@ -306,6 +305,22 @@ impl Theme for Palette {
     fn notice_warning(&self) -> Color {
         self.role(tokens::NOTICE_WARNING)
     }
+    fn warning(&self) -> Color {
+        self.role(tokens::WARNING)
+    }
+    fn glyphs(&self) -> Glyphs {
+        Glyphs {
+            level_info: self.glyph(tokens::GLYPH_LEVEL_INFO),
+            level_success: self.glyph(tokens::GLYPH_LEVEL_SUCCESS),
+            level_warn: self.glyph(tokens::GLYPH_LEVEL_WARN),
+            level_error: self.glyph(tokens::GLYPH_LEVEL_ERROR),
+            punct_dash: self.glyph(tokens::GLYPH_PUNCT_DASH),
+            punct_ellipsis: self.glyph(tokens::GLYPH_PUNCT_ELLIPSIS),
+            key_enter: self.glyph(tokens::GLYPH_KEY_ENTER),
+            key_space: self.glyph(tokens::GLYPH_KEY_SPACE),
+            spinner: self.glyph(tokens::GLYPH_SPINNER),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -377,6 +392,18 @@ mod tests {
             icons(GlyphSet::Nerd, &Table::new()).created,
             format!("{} ", tokens::ICON_NF_COD_ADD.nerd)
         );
+    }
+
+    #[test]
+    fn the_shared_widgets_draw_every_mark_in_the_set_the_person_chose() {
+        for set in [GlyphSet::Ascii, GlyphSet::Unicode, GlyphSet::Nerd] {
+            let palette = Palette::new(Depth::Plain, set, &Table::new());
+            let glyphs = palette.glyphs();
+            assert_eq!(glyphs.key("enter"), set.draw(tokens::GLYPH_KEY_ENTER));
+            assert_eq!(glyphs.key("space"), set.draw(tokens::GLYPH_KEY_SPACE));
+            assert_eq!(glyphs.level_error, set.draw(tokens::GLYPH_LEVEL_ERROR));
+            assert_eq!(glyphs.spinner, set.draw(tokens::GLYPH_SPINNER));
+        }
     }
 
     #[test]

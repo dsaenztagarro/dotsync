@@ -8,7 +8,7 @@ use cli_ui::{Hint, Level, Notification, PanelFailure, SearchBox};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Direction;
-use crate::drift::{DriftRow, Lean};
+use crate::drift::{Drift, DriftRow, Lean};
 use crate::engine::Kind;
 use crate::plan::{self, Row};
 use crate::textdiff::{self, FileDiff};
@@ -153,6 +153,9 @@ pub struct App {
     /// A read is in flight: the views show that, never the last read's rows
     /// as though they were current.
     pub loading: bool,
+    /// Which frame a read in flight draws. The terminal loop advances it, so
+    /// drawing stays a function of this state.
+    pub tick: usize,
     /// The last read failed, with why and the key that tries again. The
     /// views show this instead of rows, never an empty list.
     pub failure: Option<PanelFailure>,
@@ -162,7 +165,36 @@ pub struct App {
     pub applied: Vec<String>,
     /// Rows the confirmed apply leaves alone, by lean, for its notice.
     pub left_alone: Vec<(Lean, usize)>,
+    /// Whether any read has landed; before the first one there is nothing to
+    /// summarise on exit.
+    pub landed: bool,
+    /// Bumped by each snapshot, so a content difference read for an earlier
+    /// one is never shown against this one.
+    generation: u64,
     diffs: HashMap<(String, String), FileDiff>,
+    /// The content difference asked for and not yet back.
+    asked: Option<(String, String)>,
+}
+
+/// A content difference the cursor wants, to be read away from the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffAsk {
+    pub old: Option<String>,
+    pub new: Option<String>,
+    generation: u64,
+}
+
+impl DiffAsk {
+    fn key(&self) -> (String, String) {
+        (
+            self.old.clone().unwrap_or_default(),
+            self.new.clone().unwrap_or_default(),
+        )
+    }
+
+    pub fn read(&self) -> FileDiff {
+        textdiff::file_diff(self.old.as_deref(), self.new.as_deref(), 3)
+    }
 }
 
 impl App {
@@ -186,12 +218,25 @@ impl App {
             preview: true,
             notification: None,
             loading: false,
+            tick: 0,
             failure: None,
             notified: 0,
             applied: Vec::new(),
             left_alone: Vec::new(),
+            landed: true,
+            generation: 0,
             diffs: HashMap::new(),
+            asked: None,
         }
+    }
+
+    /// The app before its first read lands: the views say loading, and
+    /// `pending` carries only what the configuration says without reading.
+    pub fn waiting(pending: Snapshot) -> App {
+        let mut app = App::new(pending);
+        app.loading = true;
+        app.landed = false;
+        app
     }
 
     pub fn current(&self) -> Tab {
@@ -199,7 +244,11 @@ impl App {
     }
 
     pub fn notify(&mut self, level: Level, text: impl Into<String>) {
-        self.notification = Some(Notification::new(level, text));
+        self.show(Notification::new(level, text));
+    }
+
+    pub fn show(&mut self, notification: Notification) {
+        self.notification = Some(notification);
         self.notified += 1;
     }
 
@@ -220,8 +269,11 @@ impl App {
     pub fn replace(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
         self.loading = false;
+        self.landed = true;
         self.failure = None;
+        self.generation += 1;
         self.diffs.clear();
+        self.asked = None;
         let alive: BTreeSet<String> = self
             .snapshot
             .changes
@@ -239,6 +291,45 @@ impl App {
         if matches!(self.mode, Mode::Describe { .. }) && matches!(self.selected(), Selected::None) {
             self.mode = Mode::List;
         }
+    }
+
+    /// Takes the drift whose rows the mirror's history has classified. The
+    /// cursor stays on its file and the ticks stay, though a row that took a
+    /// lean moves to that lean's place in the list.
+    pub fn settle(&mut self, drift: Drift) {
+        let Some(drift_tab) = self.tabs.iter().position(|tab| *tab == Tab::Drift) else {
+            self.snapshot.drift = Some(drift);
+            return;
+        };
+        let shown = std::mem::replace(&mut self.tab, drift_tab);
+        let on = match self.selected() {
+            Selected::Drift(row) => Some((row.mapping, row.rel.clone())),
+            _ => None,
+        };
+        self.snapshot.drift = Some(drift);
+        if let Some((mapping, rel)) = on {
+            let rows = &self.snapshot.drift.as_ref().expect("just set").rows;
+            if let Some(at) = self
+                .visible()
+                .iter()
+                .position(|&at| rows[at].id() == (mapping, rel.as_str()))
+            {
+                self.cursors[Tab::Drift.slot()] = at;
+            }
+        }
+        self.tab = shown;
+    }
+
+    /// Whether rows of the drift on screen still wait on the mirror's
+    /// history. Behind a failed read they are not on screen, and the next
+    /// read that lands replaces them.
+    pub fn settling(&self) -> bool {
+        self.failure.is_none()
+            && self
+                .snapshot
+                .drift
+                .as_ref()
+                .is_some_and(|drift| !drift.unsettled.is_empty())
     }
 
     pub fn config_lines(&self) -> Vec<ConfigLine> {
@@ -438,19 +529,71 @@ impl App {
         }
     }
 
-    /// The content difference of the selected row, read once and kept until
-    /// the next snapshot.
-    pub fn diff(&mut self) -> Option<(&FileDiff, String)> {
+    /// The content difference of the selected row, `None` inside while it
+    /// has not been read. Drawing never reads it: the loop asks for it
+    /// through [`App::wanted_diff`].
+    pub fn diff(&self) -> Option<(Option<&FileDiff>, String)> {
         let (old, new, title) = self.diff_sides()?;
-        let key = (
-            old.clone().unwrap_or_default(),
-            new.clone().unwrap_or_default(),
-        );
-        let diff = self
-            .diffs
-            .entry(key)
-            .or_insert_with(|| textdiff::file_diff(old.as_deref(), new.as_deref(), 3));
-        Some((diff, title))
+        let key = (old.unwrap_or_default(), new.unwrap_or_default());
+        Some((self.diffs.get(&key), title))
+    }
+
+    /// The content difference the cursor shows and nobody has read yet,
+    /// marked as asked for. A difference is read once and kept until the
+    /// next snapshot.
+    pub fn wanted_diff(&mut self) -> Option<DiffAsk> {
+        let shown = self.preview || matches!(self.mode, Mode::Describe { .. });
+        if !shown || self.loading || self.failure.is_some() {
+            return None;
+        }
+        let (old, new, _) = self.diff_sides()?;
+        let ask = DiffAsk {
+            old,
+            new,
+            generation: self.generation,
+        };
+        let key = ask.key();
+        if self.diffs.contains_key(&key) || self.asked.as_ref() == Some(&key) {
+            return None;
+        }
+        self.asked = Some(key);
+        Some(ask)
+    }
+
+    /// A content difference has been read; one asked for against an earlier
+    /// snapshot is dropped.
+    pub fn diff_ready(&mut self, ask: &DiffAsk, diff: FileDiff) {
+        if ask.generation != self.generation {
+            return;
+        }
+        let key = ask.key();
+        if self.asked.as_ref() == Some(&key) {
+            self.asked = None;
+        }
+        self.diffs.insert(key, diff);
+    }
+
+    /// Whether a content difference is on its way.
+    pub fn diff_pending(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Ticks the row under the cursor, or unticks it; false for a row that
+    /// cannot be ticked.
+    fn toggle_tick(&mut self) -> bool {
+        let Some(path) = self.tick_key() else {
+            return false;
+        };
+        if !self.ticked.remove(&path) {
+            self.ticked.insert(path);
+        }
+        true
+    }
+
+    /// Whether the row under the cursor is ticked; `None` for a row that
+    /// cannot be.
+    pub fn cursor_ticked(&self) -> Option<bool> {
+        self.tick_key().map(|path| self.ticked.contains(&path))
     }
 
     fn tick_key(&self) -> Option<String> {
@@ -500,12 +643,11 @@ impl App {
             .filter(|request| !request.rows.is_empty())
             .collect();
         if requests.is_empty() {
-            let why = if skipped > 0 {
-                "no lean here — choose p or l"
+            self.show(if skipped > 0 {
+                Notification::refusal("no lean here", "choose p or l")
             } else {
-                "nothing to apply here"
-            };
-            self.notify(Level::Info, why);
+                Notification::new(Level::Info, "nothing to apply here")
+            });
             return;
         }
         let mut sentence = requests
@@ -596,6 +738,17 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Effect::Quit);
         }
+        // The rows on screen are the last read's, about to be replaced: no key
+        // may act on them.
+        if self.loading {
+            if key.code == KeyCode::Char('q') {
+                return Some(Effect::Quit);
+            }
+            if matches!(self.mode, Mode::Keys | Mode::Done(_)) {
+                self.mode = Mode::List;
+            }
+            return None;
+        }
 
         if let Mode::Confirm { requests, left, .. } = &self.mode {
             let effect = (key.code == KeyCode::Char('y')).then(|| Effect::Apply(requests.clone()));
@@ -633,7 +786,13 @@ impl App {
                 }
                 KeyCode::Char('j') | KeyCode::Down => self.scroll_to(scroll + 1),
                 KeyCode::Char('k') | KeyCode::Up => self.scroll_to(scroll - 1),
-                KeyCode::PageDown | KeyCode::Char(' ') => self.scroll_to(scroll + 15),
+                KeyCode::PageDown => self.scroll_to(scroll + 15),
+                KeyCode::Char(' ') => {
+                    if self.toggle_tick() {
+                        self.move_cursor(self.cursor() as isize + 1);
+                        self.scroll_to(0);
+                    }
+                }
                 KeyCode::PageUp => self.scroll_to(scroll - 15),
                 KeyCode::Char('g') => self.scroll_to(0),
                 KeyCode::Char('G') => self.scroll_to(isize::MAX),
@@ -694,10 +853,7 @@ impl App {
                 }
             }
             KeyCode::Char(' ') => {
-                if let Some(path) = self.tick_key() {
-                    if !self.ticked.remove(&path) {
-                        self.ticked.insert(path);
-                    }
+                if self.toggle_tick() {
                     self.move_cursor(cursor + 1);
                 }
             }
@@ -730,8 +886,8 @@ impl App {
         }
     }
 
-    /// The keys the footer names for the view and mode in force, at most six,
-    /// motion first and the key list last; neither of those ever leaves.
+    /// The keys the footer names for the view and mode in force, at most six
+    /// and the key list last; motion and the key list never leave.
     pub fn hints(&self) -> Vec<Hint<'static>> {
         const MOVE: Hint = Hint::fixed("j/k", "move");
         const KEYS: Hint = Hint::fixed("?", "keys");
@@ -746,9 +902,17 @@ impl App {
             (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
             (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
             (Mode::Done(_), _) => vec![Hint::fixed("esc", "back")],
-            (Mode::Describe { .. }, _) => vec![
+            (Mode::Describe { .. }, Tab::Changes | Tab::Drift) => vec![
+                Hint::ranked("space", "tick", "tick", 4),
+                Hint::ranked("J/K", "file", "file", 3),
                 Hint::fixed("j/k", "scroll"),
-                Hint::fixed("esc", "back"),
+                Hint::ranked("esc", "back", "back", 2),
+                KEYS,
+            ],
+            (Mode::Describe { .. }, _) => vec![
+                Hint::ranked("J/K", "next", "next", 3),
+                Hint::fixed("j/k", "scroll"),
+                Hint::ranked("esc", "back", "back", 2),
                 KEYS,
             ],
             (Mode::List, Tab::Changes) => vec![
@@ -786,6 +950,9 @@ impl App {
 
     /// The line left in the scrollback when the cockpit closes.
     pub fn exit_line(&self) -> String {
+        if !self.landed {
+            return format!("{}: left before the read finished", self.snapshot.command);
+        }
         let mut line = self.snapshot.summary();
         for applied in &self.applied {
             line.push_str(&format!(" · {applied}"));
@@ -804,6 +971,7 @@ pub(crate) mod tests {
     use crate::run::Options;
     use crate::state::SyncState;
     use crate::ui::Palette;
+    use cli_ui::Tail;
     use std::fs;
 
     pub(crate) struct World {
@@ -885,6 +1053,15 @@ pub(crate) mod tests {
             last = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         last
+    }
+
+    /// Reads the content difference the cursor wants, as the terminal loop's
+    /// reader does, before a test looks at the screen.
+    pub(crate) fn settle(app: &mut App) {
+        if let Some(ask) = app.wanted_diff() {
+            let diff = ask.read();
+            app.diff_ready(&ask, diff);
+        }
     }
 
     /// Carries out an effect the way the terminal loop does.
@@ -1102,12 +1279,177 @@ pub(crate) mod tests {
 
         press(&mut app, "\n");
         assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        settle(&mut app);
         let (diff, title) = app.diff().unwrap();
+        let diff = diff.unwrap();
         assert_eq!((diff.added, diff.removed), (1, 1));
         assert_eq!(title, "push would change");
 
         press(&mut app, "\x1b");
         assert_eq!(app.mode, Mode::List);
+    }
+
+    #[test]
+    fn a_drift_settled_by_the_mirrors_history_keeps_the_cursor_on_its_file_and_the_ticks() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("status");
+        assert_eq!(app.current(), Tab::Drift);
+        press(&mut app, " ");
+        assert_eq!(app.cursor(), 1);
+
+        let mut settled = app.snapshot.drift.clone().unwrap();
+        settled.rows.rotate_left(1);
+        app.settle(settled);
+
+        let Selected::Drift(row) = app.selected() else {
+            panic!("a drift row is selected");
+        };
+        assert!(row.local.ends_with("/b"), "{}", row.local);
+        assert_eq!(app.cursor(), 0);
+        assert!(app.ticked.iter().any(|path| path.ends_with("/a")));
+    }
+
+    #[test]
+    fn rows_waiting_on_the_history_stop_keeping_the_loop_busy_once_a_read_fails() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("status");
+        let drift = app.snapshot.drift.as_mut().unwrap();
+        drift.unsettled = vec![(world.at("mirror"), vec![(0, "a".to_string())])];
+        assert!(app.settling());
+        app.fail("mirror: Permission denied");
+        assert!(
+            !app.settling(),
+            "the failure, not the waiting rows, is on screen"
+        );
+    }
+
+    #[test]
+    fn space_in_the_full_view_ticks_the_file_and_opens_the_next_one() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n ");
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert_eq!(app.cursor(), 1);
+        assert_eq!(app.ticked.len(), 1);
+        press(&mut app, "K ");
+        assert!(
+            app.ticked.is_empty(),
+            "space ticks and unticks, as in the list"
+        );
+    }
+
+    #[test]
+    fn space_in_the_full_view_of_a_row_that_cannot_be_ticked_does_nothing() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\t\n ");
+        assert_eq!(app.current(), Tab::Mappings);
+        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert!(app.ticked.is_empty());
+    }
+
+    #[test]
+    fn the_full_views_footer_names_tick_and_the_next_file() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n");
+        let named = |app: &App| -> Vec<(&str, &str)> {
+            app.hints()
+                .iter()
+                .map(|hint| (hint.key, hint.label))
+                .collect()
+        };
+        assert_eq!(
+            named(&app),
+            [
+                ("space", "tick"),
+                ("J/K", "file"),
+                ("j/k", "scroll"),
+                ("esc", "back"),
+                ("?", "keys")
+            ]
+        );
+        press(&mut app, "\x1b\t\n");
+        assert_eq!(app.current(), Tab::Mappings);
+        assert_eq!(
+            named(&app),
+            [
+                ("J/K", "next"),
+                ("j/k", "scroll"),
+                ("esc", "back"),
+                ("?", "keys")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_content_difference_is_asked_for_once_and_kept_until_the_next_snapshot() {
+        let world = World::new();
+        world.write("local/f", "one\n");
+        world.write("mirror/f", "two\n");
+        let (session, mut app) = world.app("push");
+
+        let ask = app
+            .wanted_diff()
+            .expect("the cursor's row wants its difference");
+        assert_eq!(app.wanted_diff(), None, "asked once while it is on its way");
+        assert!(app.diff().unwrap().0.is_none());
+
+        app.diff_ready(&ask, ask.read());
+        assert_eq!(app.diff().unwrap().0.unwrap().added, 1);
+        assert_eq!(app.wanted_diff(), None, "kept, never read again");
+
+        app.replace(session.snapshot(false).unwrap());
+        assert!(app.wanted_diff().is_some(), "a new snapshot reads it again");
+    }
+
+    #[test]
+    fn a_content_difference_that_arrives_for_a_replaced_snapshot_is_dropped() {
+        let world = World::new();
+        world.write("local/f", "one\n");
+        world.write("mirror/f", "two\n");
+        let (session, mut app) = world.app("push");
+        let stale = app.wanted_diff().unwrap();
+        let read_before = stale.read();
+
+        world.write("mirror/f", "one\nthree\n");
+        app.replace(session.snapshot(false).unwrap());
+        app.diff_ready(&stale, read_before);
+
+        assert!(app.diff().unwrap().0.is_none());
+        settle(&mut app);
+        assert_eq!(app.diff().unwrap().0.unwrap().removed, 1);
+    }
+
+    #[test]
+    fn no_key_acts_on_the_rows_of_a_read_about_to_be_replaced() {
+        let world = World::new();
+        world.write("local/a", "a");
+        let (_, mut app) = world.app("push");
+        app.loading = true;
+
+        assert_eq!(press(&mut app, "ay"), None);
+        assert_eq!(press(&mut app, " "), None);
+        assert!(app.ticked.is_empty());
+        assert_eq!(press(&mut app, "q"), Some(Effect::Quit));
+    }
+
+    #[test]
+    fn leaving_before_the_first_read_lands_says_so_and_claims_no_result() {
+        let world = World::new();
+        let session = world.session("status");
+        let app = App::waiting(session.pending());
+        assert!(app.loading);
+        assert_eq!(app.exit_line(), "status: left before the read finished");
     }
 
     #[test]
@@ -1149,9 +1491,25 @@ pub(crate) mod tests {
         press(&mut status, "a");
         press(&mut status, "\x1b");
         press(&mut push, "Gan");
-        for app in [&push, &status] {
-            let text = &app.notification.as_ref().expect("a refusal is said").text;
-            assert!(text.chars().count() <= 36, "{text}");
+        let leanless = World::new();
+        leanless.write("local/both", "1");
+        leanless.write("mirror/both", "2");
+        let (_, mut no_lean) = leanless.app("status");
+        press(&mut no_lean, "a");
+        assert_eq!(
+            no_lean
+                .notification
+                .as_ref()
+                .and_then(|said| said.tail.clone()),
+            Some(Tail::NextStep("choose p or l".to_string()))
+        );
+        for app in [&push, &status, &no_lean] {
+            let said = app.notification.as_ref().expect("a refusal is said");
+            let whole = match &said.tail {
+                Some(Tail::Cause(tail) | Tail::NextStep(tail)) => format!("{} - {tail}", said.text),
+                None => said.text.clone(),
+            };
+            assert!(whole.chars().count() <= 36, "{whole}");
         }
     }
 

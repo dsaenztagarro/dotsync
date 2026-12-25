@@ -296,3 +296,70 @@ fn mappings_prints_one_line_a_mapping_with_its_flags_scope_path_and_destination(
     assert_eq!(parsed["mappings"].as_array().unwrap().len(), 2);
     assert_eq!(parsed["mappings"][0]["flags"], "!x");
 }
+
+#[test]
+fn a_second_drift_read_at_the_same_mirror_commit_answers_from_memory_without_walking_the_history() {
+    let world = World::two_way();
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .arg("-C")
+            .arg(world.at("mirror"))
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    world.write("mirror/f", "v1\n");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "v1"]);
+    world.write("mirror/f", "v2\n");
+    git(&["commit", "-q", "-am", "v2"]);
+    world.write("local/f", "v1\n");
+
+    let walks = |extra: &[(&str, &str)]| {
+        let trace = world.at("trace");
+        let _ = fs::remove_file(&trace);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dotsync"));
+        command
+            .args(["drift", "-c", &world.at("dotsync.toml")])
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", world.at("home"))
+            .env("ROOT", &world.root)
+            .env("XDG_STATE_HOME", world.at("state"))
+            .env("GIT_TRACE", &trace);
+        for (name, value) in extra {
+            command.env(name, value);
+        }
+        let out = command.output().unwrap();
+        let printed = String::from_utf8_lossy(&out.stdout).replace(&world.root, "<root>");
+        assert!(printed.contains("pull"), "{printed}");
+        let trace = fs::read_to_string(&trace).unwrap_or_default();
+        trace.lines().filter(|line| line.contains(" log ")).count()
+    };
+
+    assert_eq!(walks(&[("DOTSYNC_NO_CACHE", "1")]), 1);
+    assert!(
+        !world.exists("state/dotsync/history.json"),
+        "no cache, nothing kept"
+    );
+    assert_eq!(walks(&[]), 1, "the first read walks the history");
+    assert_eq!(walks(&[]), 0, "the second answers from memory");
+    assert_eq!(
+        walks(&[("DOTSYNC_NO_CACHE", "1")]),
+        1,
+        "no cache, nothing read back"
+    );
+    world.write("mirror/f", "v3\n");
+    git(&["commit", "-q", "-am", "v3"]);
+    assert_eq!(walks(&[]), 1, "a new commit is walked again");
+}

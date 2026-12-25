@@ -10,11 +10,8 @@ permissions:
 
 jobs:
   gate:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    # Linux only; macOS is gated at release (docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -25,7 +22,7 @@ jobs:
       - uses: webfactory/ssh-agent@v0.9.1
         with:
           ssh-private-key: ${{ secrets.CLI_UI_DEPLOY_KEY }}
-      # One step on purpose: `make gate` is the same fmt/clippy/test/build
-      # sequence a contributor runs locally, so CI cannot drift from it.
+      # One step on purpose: the target a contributor runs locally, so CI
+      # cannot drift from it.
       - name: make gate
         run: make gate

@@ -257,12 +257,19 @@ impl Config {
 
     /// Where the content each file had when it was last synced is recorded.
     pub fn state_path(&self) -> String {
-        let state_home = self
-            .env
+        paths::join(&self.state_home(), "dotsync/synced.json")
+    }
+
+    /// Where what the mirror's history held is remembered between reads.
+    pub fn history_path(&self) -> String {
+        paths::join(&self.state_home(), "dotsync/history.json")
+    }
+
+    fn state_home(&self) -> String {
+        self.env
             .get("XDG_STATE_HOME")
             .map(|path| paths::expand_path(&path, &self.env))
-            .unwrap_or_else(|| "/tmp".to_string());
-        paths::join(&state_home, "dotsync/synced.json")
+            .unwrap_or_else(|| "/tmp".to_string())
     }
 
     fn validate(&self) -> Result<(), ConfigError> {

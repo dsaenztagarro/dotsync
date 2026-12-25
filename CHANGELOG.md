@@ -10,6 +10,24 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **The full view after `enter` ticks the file and steps to the next.** `space` ticks the file and opens the next one, as it does in the list, and `J/K` step between files; the title shows whether the file is ticked and its place in the list, and the footer and the key list name both keys. Paging stays on `pgup`/`pgdn`.
+
+- **Every release carries a prebuilt Apple Silicon binary.** `dotsync-aarch64-apple-darwin.tar.gz` and its `.sha256` are attached to the release, under names that carry no version, so `releases/latest/download/` always serves the newest; the README's Installation section downloads and checks it. `make release`, on an Apple Silicon Mac with the tag checked out, runs the gate, builds the binary and publishes it; CI gates on Linux only ([ADR 0014](docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md)).
+
+### Changed
+
+- **A tick and the footer's enter and space caps follow the glyph set.** They are drawn from the design system's check and key decisions: an unticked row reads `[-]` in plain characters and a ticked one `[x]`, with a checkbox mark in the Unicode and Nerd Fonts sets, and the footer shows enter as `>`, `↵` or its icon and space as `_`, `⎵` or its icon.
+
+- **The loading spinner turns, and every mark follows the glyph set.** A read in flight showed one still braille frame whatever the terminal could draw; it now steps through the set's own frames. The marks on notifications, a failed read, the configuration error screen and a cut text follow the set too, so the plain set draws no Unicode mark there. A warning notification fills the footer row, and a notification too long for it drops its last part whole instead of cutting it.
+
+- **`dotsync status` lists the drift before the mirror's history answers.** The rows that only the history can classify, files both sides hold with no record of a sync, say they are reading it and take their lean when it arrives; the cursor stays on its file. The answers are remembered in `history.json` under the state directory for the mirror commit they were asked at, so a second read at the same commit runs no history walk. `DOTSYNC_NO_CACHE` now turns that memory off ([ADR 0013](docs/architecture/decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md)).
+
+- **Moving the cursor never moves the list.** The detail panel's size no longer follows the selected file's diff: below the list, the list keeps its rows up to half the terminal and the panel takes the rest; beside it, the panel keeps one width. A long diff still shows whole hunks and counts the rest ([ADR 0012](docs/architecture/decisions/0012-the-cursor-never-moves-the-list.md)).
+
+## [0.7.0] - 2026-12-16
+
+### Added
+
 - **Each cockpit view is checked against the page that draws it.** A test reduces the view and its page state to an outline of regions, nesting and row order at the page's own size, and fails when they differ ([ADR 0010](docs/architecture/decisions/0010-check-each-views-composition-against-its-page-state.md)).
 
 - **A long diff in the detail panel shows whole hunks.** As many hunks as fit are drawn, then one line counts the rest, `+3 hunks · enter`; when not even the first fits, it is cut and the last line says how many lines lie below. A key list or confirmation too tall for the terminal ends on a line counting what it could not show.
@@ -27,6 +45,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 - **The footer is fixed slots.** Every key hint takes a slot of equal width, a centred key cap and then its label, with no separator, so the keys stand in the same columns on every view. As the terminal narrows all slots shorten together, to short labels and then to keys alone, and past that hints leave whole by rank; motion and `? keys` never leave.
 
 - **The cockpit draws a read in flight and a read that failed.** Reading again, or fetching the mirror's remote, shows *loading* in the panel title's count slot until it returns. A read that fails says so in the panel with its cause and `R retry`, the slot reading *count unknown*; it was an error that closed the screen.
+
+- **`dotsync status` opens its screen at once and answers keys while it reads.** The list says *loading* until the drift read lands, and stays live through a refresh, a fetch and the read after an apply, with `q` leaving at once; no key acts on rows about to be replaced. A file's content diff is read off the screen too, so a large one shows *loading* in the detail panel instead of freezing the cursor. The drift read asks git once per repository rather than per mapping and per file, about five times faster on a real configuration. See [ADR 0011](docs/architecture/decisions/0011-the-cockpit-reads-off-the-terminal-loop.md) ([#34](https://github.com/dsaenztagarro/dotsync/pull/34)).
 
 - **`dotsync status` shows where machine and mirror disagree, and which way each file leans.** Every two-way mapping is read in both directions; a file that differs is `push`, `pull`, `conflict` or `differs`, with the reason in words. dotsync tells the sides apart from the content each file had when it last synced it, recorded under `$XDG_STATE_HOME/dotsync/`, and on a machine with no record yet from the mirror's git history: a copy equal to an earlier commit of the mirror's file is behind it. Nothing is guessed, and a difference nothing classifies waits for a person. See [ADR 0008](docs/architecture/decisions/0008-classify-drift-against-the-last-synced-content.md) and [the explainer](docs/architecture/drift.md).
 - **A mirror repository that would make a sync wrong is called out first.** A mirror behind its git upstream, with uncommitted files, or ahead of its upstream gets one line above the rows saying so, and what to do there when there is something to do. `--fetch`, or `f` in the cockpit, asks the remote first.
@@ -103,6 +123,8 @@ The Ruby gem rewritten as a single self-contained Go binary, with an interactive
 
 - **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented.
 
+[Unreleased]: https://github.com/dsaenztagarro/dotsync/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/dsaenztagarro/dotsync/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/dsaenztagarro/dotsync/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/dsaenztagarro/dotsync/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/dsaenztagarro/dotsync/releases/tag/v0.5.0
