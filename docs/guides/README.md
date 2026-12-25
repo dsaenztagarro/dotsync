@@ -15,4 +15,6 @@ A guide is distinct from its neighbours:
 - ASCII diagrams only; prose one line per paragraph.
 - Link the guide from `AGENTS.md` or the relevant explainer/ADR when it's load-bearing, so it's discoverable rather than orphaned.
 
-<!-- Add guides here as the project grows. This folder starts empty by design. -->
+## Guides
+
+- [Releasing](releasing.md): cut a version, tag it, and publish the Apple Silicon binary with `make release`.

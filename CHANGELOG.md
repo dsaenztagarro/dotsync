@@ -8,6 +8,10 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ## [Unreleased]
 
+### Added
+
+- **Every release carries a prebuilt Apple Silicon binary.** `dotsync-aarch64-apple-darwin.tar.gz` and its `.sha256` are attached to the release, under names that carry no version, so `releases/latest/download/` always serves the newest; the README's Installation section downloads and checks it. `make release`, on an Apple Silicon Mac with the tag checked out, runs the gate, builds the binary and publishes it; CI gates on Linux only ([ADR 0014](docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md)).
+
 ### Changed
 
 - **`dotsync status` lists the drift before the mirror's history answers.** The rows that only the history can classify, files both sides hold with no record of a sync, say they are reading it and take their lean when it arrives; the cursor stays on its file. The answers are remembered in `history.json` under the state directory for the mirror commit they were asked at, so a second read at the same commit runs no history walk. `DOTSYNC_NO_CACHE` now turns that memory off ([ADR 0013](docs/architecture/decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md)).

@@ -76,17 +76,28 @@ The engine (path matching, directory diffing, file transfer), the configuration 
 
 Not there yet:
 
-- **Prebuilt binaries & installers** — a Homebrew tap and archives are planned; for now, build from source (see [Installation](#installation)).
+- **A Homebrew tap and installers** — an Apple Silicon archive is attached to every release (see [Installation](#installation)); other platforms build from source.
 - **Automatic update checks** — the Ruby gem's once-a-day "new version available" notice is not implemented.
 
 ## Requirements
 
 - **Runtime:** none beyond `git`, which the drift read uses when your mirror is a git repository.
-- **To build from source:** a Rust toolchain (edition 2024), and SSH access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) widget crate it builds with.
+- **To build from source** (not needed for the prebuilt binary): a Rust toolchain (edition 2024), and SSH access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) widget crate it builds with.
 
 ## Installation
 
-Prebuilt binaries are not published yet, so install from a clone:
+Every release carries a binary for Apple Silicon, with a checksum:
+
+```sh
+dir="${XDG_BIN_HOME:-$HOME/.local/bin}"
+base=https://github.com/dsaenztagarro/dotsync/releases/latest/download
+curl -fsSLO --output-dir /tmp "$base/dotsync-aarch64-apple-darwin.tar.gz"
+curl -fsSLO --output-dir /tmp "$base/dotsync-aarch64-apple-darwin.tar.gz.sha256"
+(cd /tmp && shasum -a 256 -c dotsync-aarch64-apple-darwin.tar.gz.sha256)
+mkdir -p "$dir" && tar -C "$dir" -xzf /tmp/dotsync-aarch64-apple-darwin.tar.gz
+```
+
+On any other platform, or to build a branch, install from a clone:
 
 ```sh
 git clone https://github.com/dsaenztagarro/dotsync.git
@@ -1001,6 +1012,7 @@ dotsync setup --source ~/Code/dotfiles/xdg_config_home/dotsync/dotsync.mbp_perso
 make gate        # the full ship gate: fmt, clippy, test, build
 make build       # build target/release/dotsync
 make install     # build and install into $XDG_BIN_HOME (or ~/.local/bin)
+make release     # on a release tag, arm64 Mac: gate, then attach the binary to its GitHub release
 make parity      # differential harness vs an older dotsync (DOTSYNC_ORACLE)
 make design      # vendor the token set from ../dotsync-ds and regenerate the token module
 make help        # list the targets
@@ -1008,7 +1020,7 @@ make help        # list the targets
 
 The targets are deliberately thin: `cargo test` is still the right way to run a single check by hand.
 
-CI (GitHub Actions) runs `make gate` on Linux and macOS — the same target you run locally, so the gate has one definition and cannot drift.
+CI (GitHub Actions) runs `make gate` on Linux — the same target you run locally, so the gate has one definition and cannot drift. The macOS gate runs locally: `make release`, on an Apple Silicon Mac with a release tag checked out, runs `make gate` before it builds the binary and attaches it to the tag's GitHub release; the steps are in the [releasing guide](docs/guides/releasing.md).
 A change to the plain output or to what a run writes is additionally checked by a differential harness that runs an older dotsync and this checkout against shared fixtures and diffs the output and the files each leaves.
 
 Contributor guidance lives in [`AGENTS.md`](AGENTS.md); architecture decisions and how-it-works explainers live under [`docs/architecture/`](docs/architecture).

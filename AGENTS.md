@@ -34,6 +34,7 @@ It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dots
 # gate:    make gate                     # fmt + clippy + test + build, what CI runs
 # build:   make build                    # target/release/dotsync
 # install: make install                  # into $XDG_BIN_HOME (or ~/.local/bin)
+# release: make release                  # on a release tag, arm64 Mac: gate, then attach the binary to its GitHub release
 # parity:  make parity                   # differential harness vs an older dotsync (DOTSYNC_ORACLE)
 # design:  make design                   # vendor the token set from ../dotsync-ds and regenerate src/ui/tokens.rs
 # test:    cargo test                    # a single check by hand; no make alias for it
@@ -159,6 +160,8 @@ It is the single definition of the gate — CI runs the same target — and it c
 - `cargo clippy --all-targets --locked -- -D warnings` passes.
 - `cargo test --locked` passes: the module tests, the binary's end-to-end tests, and the token module check.
 - `cargo build --locked` compiles.
+
+CI runs it on Linux only; the macOS gate is `make release`, which runs it on an Apple Silicon Mac before the release binary is built from the tag ([ADR 0014](docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md), [releasing guide](docs/guides/releasing.md)).
 
 For a change to the plain output or to what a run writes, additionally: `make parity` passes against an older dotsync.
 It is not part of `make gate` because it needs an oracle binary, which CI does not have.

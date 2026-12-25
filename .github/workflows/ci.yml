@@ -10,11 +10,10 @@ permissions:
 
 jobs:
   gate:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    # Linux only: hosted macOS arm64 runners often wait out GitHub's queue
+    # without starting. The macOS gate is `make release` on an Apple Silicon
+    # machine, before a release binary is built.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
