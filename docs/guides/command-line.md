@@ -31,7 +31,7 @@ dotsync push '*.lua'                    # preview only the Lua files
 
 ## Flags of `push`, `pull`, `status` and `watch`
 
-`push` and `pull` take every flag below. `status`, and so `dotsync` alone, takes `--config`, `--fetch`, `--no-tui`, `--json` and `--exit-code`; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. A flag follows its command: `dotsync pull --fetch`, never `dotsync --fetch pull`.
+`push` and `pull` take every flag below but `--fetch`. `status`, and so `dotsync` alone, takes `--config`, `--fetch`, `--no-tui`, `--json` and `--exit-code`; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. A flag follows its command: `dotsync pull -c PATH`, never `dotsync -c PATH pull`.
 
 **Running**
 
@@ -40,7 +40,7 @@ dotsync push '*.lua'                    # preview only the Lua files
 | `-a, --apply` | Apply; without it the command previews. |
 | `-y, --yes` | Skip the confirmation. |
 | `--force-hooks` | Run hooks even when no file changed. |
-| `--fetch` | Ask the mirror's git remote first, so "behind" is true as of now. |
+| `--fetch` | `status` only. Ask the mirror's git remote first, so "behind" is true as of now. |
 | `-c, --config PATH` | Use another configuration file. |
 | `--no-tui` | Plain lines instead of the cockpit. |
 
@@ -51,7 +51,7 @@ dotsync push '*.lua'                    # preview only the Lua files
 | `-v, --verbose` | Every section: options, variables, legends, mappings. |
 | `-q, --quiet` | Drops the differences; also skips the confirmation. |
 | `--diff-content` | A unified diff of each modified file after the differences. |
-| `--json` | One JSON document in place of the lines: the rows of a preview, or what an apply did. Needs `--yes` beside `--apply`, and is refused beside the three flags above. |
+| `--json` | One JSON document in place of the lines: the rows of a preview, or what an apply did. Needs `--yes` beside `--apply`, and is refused beside the three flags above and `--no-tui`. |
 
 ## Scripts and unattended runs
 
@@ -69,8 +69,8 @@ The cockpit never opens, and plain lines are printed instead, when:
 
 | Code | Meaning |
 | --- | --- |
-| `0` | The sides agree. Of any other command: it did what was asked. |
-| `1` | It could not compare them, a mirror that is not there among the reasons. Of any other command: it could not start or finish. |
+| `0` | The sides agree. Of any other command: everything asked for happened. |
+| `1` | It could not compare them, a mirror that is not there among the reasons. Of any other command: it could not start, or a file or a hook failed. |
 | `2` | The command line is not one dotsync accepts. |
 | `3` | The sides differ, and every file leans one way. |
 | `4` | At least one file needs you to pick a direction. |
