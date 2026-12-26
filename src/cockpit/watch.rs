@@ -243,6 +243,7 @@ pub fn render(
             title: "watch",
             context: None,
             trailing: Some(trailing),
+            tabs: None,
             notification: None,
             hints: footer_hints(&[("ctrl+c", "stop")], palette),
         },

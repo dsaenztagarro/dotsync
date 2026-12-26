@@ -174,6 +174,8 @@ pub struct App {
     diffs: HashMap<(String, String), FileDiff>,
     /// The content difference asked for and not yet back.
     asked: Option<(String, String)>,
+    /// The last key was a `g` that waits for the key it prefixes.
+    after_g: bool,
 }
 
 /// A content difference the cursor wants, to be read away from the screen.
@@ -227,6 +229,7 @@ impl App {
             generation: 0,
             diffs: HashMap::new(),
             asked: None,
+            after_g: false,
         }
     }
 
@@ -735,6 +738,7 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Effect> {
+        let after_g = std::mem::take(&mut self.after_g);
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Effect::Quit);
         }
@@ -778,6 +782,25 @@ impl App {
             self.mode = Mode::List;
             return None;
         }
+        // `g` prefixes a key: `gg` the top, `gt` and `gT` the next and the
+        // previous view, wrapping. Any other key after it does nothing.
+        if after_g {
+            match (key.code, &self.mode) {
+                (KeyCode::Char('g'), Mode::List) => self.move_cursor(0),
+                (KeyCode::Char('g'), _) => self.scroll_to(0),
+                (KeyCode::Char(step @ ('t' | 'T')), Mode::List) => {
+                    let views = self.tabs.len();
+                    let by = if step == 't' { 1 } else { views - 1 };
+                    self.tab = (self.tab + by) % views;
+                }
+                _ => {}
+            }
+            return None;
+        }
+        if key.code == KeyCode::Char('g') {
+            self.after_g = true;
+            return None;
+        }
         if let Mode::Describe { scroll } = self.mode {
             let scroll = scroll as isize;
             match key.code {
@@ -794,7 +817,6 @@ impl App {
                     }
                 }
                 KeyCode::PageUp => self.scroll_to(scroll - 15),
-                KeyCode::Char('g') => self.scroll_to(0),
                 KeyCode::Char('G') => self.scroll_to(isize::MAX),
                 KeyCode::Char('J') => {
                     self.move_cursor(self.cursor() as isize + 1);
@@ -824,15 +846,6 @@ impl App {
             KeyCode::PageUp => self.move_cursor(cursor - 15),
             KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Home => self.move_cursor(0),
-            KeyCode::Char('g') => self.move_cursor(0),
-            KeyCode::Tab => self.tab = (self.tab + 1) % self.tabs.len(),
-            KeyCode::BackTab => self.tab = (self.tab + self.tabs.len() - 1) % self.tabs.len(),
-            KeyCode::Char(digit @ '1'..='4') => {
-                let wanted = digit as usize - '1' as usize;
-                if wanted < self.tabs.len() {
-                    self.tab = wanted;
-                }
-            }
             KeyCode::Char('/') => self.search.open(),
             // With a query kept every visible row is a match, so the next
             // match is the next row, wrapping.
@@ -934,14 +947,14 @@ impl App {
                 MOVE,
                 Hint::ranked("/", "filter", "find", 4),
                 Hint::ranked("d", "detail", "info", 3),
-                Hint::ranked("tab", "switch", "view", 2),
+                Hint::ranked("gt", "switch", "view", 2),
                 Hint::ranked("q", "quit", "quit", 1),
                 KEYS,
             ],
             (Mode::List, Tab::Config) => vec![
                 MOVE,
                 Hint::ranked("/", "filter", "find", 3),
-                Hint::ranked("tab", "switch", "view", 2),
+                Hint::ranked("gt", "switch", "view", 2),
                 Hint::ranked("q", "quit", "quit", 1),
                 KEYS,
             ],
@@ -1152,7 +1165,7 @@ pub(crate) mod tests {
         let world = World::new();
         world.write("local/f", "x");
         let (_, mut app) = world.app("push");
-        press(&mut app, "\t\t");
+        press(&mut app, "gtgt");
         assert_eq!(app.current(), Tab::Config);
         let lines = app.config_lines();
         let rests_on_a_setting =
@@ -1253,23 +1266,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gg_and_capital_g_jump_to_the_ends_and_tab_moves_between_views() {
-        let world = World::new();
-        for name in ["a", "b", "c"] {
-            world.write(&format!("local/{name}"), name);
-        }
-        let (_, mut app) = world.app("push");
-        press(&mut app, "G");
-        assert_eq!(app.cursor(), 2);
-        press(&mut app, "gg");
-        assert_eq!(app.cursor(), 0);
-        press(&mut app, "\t");
-        assert_eq!(app.current(), Tab::Mappings);
-        press(&mut app, "3");
-        assert_eq!(app.current(), Tab::Config);
-    }
-
-    #[test]
     fn enter_describes_the_row_with_its_content_difference_and_esc_returns() {
         let world = World::new();
         world.write("local/f", "one\ntwo\n");
@@ -1349,7 +1345,7 @@ pub(crate) mod tests {
         let world = World::new();
         world.write("local/a", "a");
         let (_, mut app) = world.app("push");
-        press(&mut app, "\t\n ");
+        press(&mut app, "gt\n ");
         assert_eq!(app.current(), Tab::Mappings);
         assert_eq!(app.mode, Mode::Describe { scroll: 0 });
         assert!(app.ticked.is_empty());
@@ -1377,7 +1373,7 @@ pub(crate) mod tests {
                 ("?", "keys")
             ]
         );
-        press(&mut app, "\x1b\t\n");
+        press(&mut app, "\x1bgt\n");
         assert_eq!(app.current(), Tab::Mappings);
         assert_eq!(
             named(&app),
@@ -1474,7 +1470,7 @@ pub(crate) mod tests {
         assert!(app.hints().len() <= 6);
         assert_eq!(app.hints().last(), Some(&Hint::fixed("?", "keys")));
         assert_eq!(app.hints().first().and_then(|hint| hint.rank), None);
-        press(&mut app, "\t");
+        press(&mut app, "gt");
         assert!(!app.hints().iter().any(|hint| hint.label == "apply"));
     }
 

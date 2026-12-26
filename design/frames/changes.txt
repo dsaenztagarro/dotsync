@@ -1,5 +1,6 @@
 dotsync  ›  diff                  2 added · 5 modified · 4 removed · � 1 invalid
-┌ 11 changes · CHANGES · mappings · config ────────────────────────────────────┐
+▌ changes 11   mappings 27   config
+┌ 11 changes ──────────────────────────────────────────────────────────────────┐
 │  [ ]   $MIRROR/bin/old-backup                                               │
 │  [ ]   $MIRROR/config/nvim/lua/plugins/telescope.lua                        │
 │  [ ]   $MIRROR/config/nvim/init.lua                                         │
