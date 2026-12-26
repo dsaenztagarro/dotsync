@@ -6,7 +6,7 @@ use std::fs;
 
 use toml::{Table, Value};
 
-use crate::error::{ConfigError, ConfigErrorKind};
+use crate::error::ConfigError;
 use crate::fsutil::exists;
 use crate::paths::{self, Env};
 
@@ -162,13 +162,4 @@ pub fn deep_merge(mut base: Table, overlay: Table) -> Table {
         base.insert(key, merged);
     }
     base
-}
-
-pub fn missing(path: &str) -> ConfigError {
-    ConfigError::new(
-        ConfigErrorKind::Missing,
-        format!(
-            "Config file not found: {path}\n\nTo create a default configuration file, run:\n  dotsync setup"
-        ),
-    )
 }

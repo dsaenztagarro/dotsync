@@ -1,6 +1,7 @@
 //! Filesystem predicates that follow symlinks, the size-first comparison, and
 //! the walk the diff engine and the transfer share.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -21,13 +22,36 @@ pub fn is_symlink(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
+/// A path that could not be read, and why: the system's own error names no
+/// path.
+#[derive(Debug)]
+pub struct Unreadable {
+    pub path: String,
+    cause: io::Error,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.cause)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+fn at(path: &str) -> impl Fn(io::Error) -> io::Error + '_ {
+    move |cause| {
+        let path = path.to_string();
+        io::Error::new(cause.kind(), Unreadable { path, cause })
+    }
+}
+
 /// Whether two regular files differ: one stat each, and bytes only when the
 /// sizes agree.
 pub fn files_differ(a: &str, b: &str) -> io::Result<bool> {
-    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+    if fs::metadata(a).map_err(at(a))?.len() != fs::metadata(b).map_err(at(b))?.len() {
         return Ok(true);
     }
-    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
+    let (mut fa, mut fb) = (File::open(a).map_err(at(a))?, File::open(b).map_err(at(b))?);
     let (mut buf_a, mut buf_b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
     loop {
         let read_a = read_full(&mut fa, &mut buf_a)?;
@@ -99,14 +123,17 @@ fn visit_tree(
     if !is_directory {
         return Ok(());
     }
-    let mut names: Vec<String> = fs::read_dir(path)?
+    let mut names: Vec<String> = fs::read_dir(path)
+        .map_err(at(path))?
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     for name in names {
         let child = format!("{}/{name}", path.trim_end_matches('/'));
-        let kind = fs::symlink_metadata(&child)?.file_type();
+        let kind = fs::symlink_metadata(&child)
+            .map_err(at(&child))?
+            .file_type();
         visit_tree(&child, kind, visit)?;
     }
     Ok(())

@@ -1,6 +1,6 @@
 # 0016. No command is `status`, and the surface names nothing twice
 
-**Status:** Accepted · **Scope:** `src/cli.rs`, `src/run.rs` (`Options`) · **Decision:** `dotsync` with no command runs `status`, on a terminal and off it, and every verb and flag that restated another is removed.
+**Status:** Accepted; the `drift` and `mappings` verbs, and what a piped `status` prints, superseded by [0017](0017-status-is-the-one-read-and-every-answer-has-a-json-face.md) · **Scope:** `src/cli.rs`, `src/run.rs` (`Options`) · **Decision:** `dotsync` with no command runs `status`, on a terminal and off it, and every verb and flag that restated another is removed.
 
 This records where the command line departs from the earlier versions on purpose. The verbs and flags were inherited whole from the Ruby and Go versions; the plain lines a remaining verb prints, and what a run writes, stay the contract they were.
 

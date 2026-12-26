@@ -83,6 +83,9 @@ pub struct ConfigError {
     pub message: String,
     pub chain: Vec<String>,
     pub kind: ConfigErrorKind,
+    /// The file to edit, or to write when the error is that it is missing:
+    /// the last of `chain`.
+    pub file: Option<String>,
 }
 
 /// What the person has to do about it, which is how the errors are grouped.
@@ -94,8 +97,6 @@ pub enum ConfigErrorKind {
     Path,
     /// A key or value is wrong.
     Key,
-    /// Setup refused or could not write.
-    Setup,
 }
 
 impl ConfigError {
@@ -104,6 +105,18 @@ impl ConfigError {
             message: message.into(),
             chain: Vec::new(),
             kind,
+            file: None,
+        }
+    }
+
+    /// No configuration at `path`. Its plain lines go on to name `setup`.
+    pub fn missing(path: &str) -> ConfigError {
+        ConfigError {
+            file: Some(path.to_string()),
+            ..ConfigError::new(
+                ConfigErrorKind::Missing,
+                format!("Config file not found: {path}"),
+            )
         }
     }
 
@@ -117,32 +130,76 @@ impl ConfigError {
 
     pub fn through(mut self, chain: &[String]) -> ConfigError {
         self.chain = chain.to_vec();
+        self.file = chain.last().cloned();
         self
     }
 }
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(&self.message)?;
+        if self.kind == ConfigErrorKind::Missing {
+            f.write_str("\n\nTo create a default configuration file, run:\n  dotsync setup")?;
+        }
+        Ok(())
     }
 }
 
 impl std::error::Error for ConfigError {}
 
+/// Why `setup` wrote nothing, with the path each reason is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetupError {
+    Exists(String),
+    SourceMissing(String),
+    Directory { path: String, cause: String },
+    Write { path: String, cause: String },
+}
+
+impl fmt::Display for SetupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SetupError::Exists(path) => write!(
+                f,
+                "Config Error: {path} already exists.\n\nRemove it first, or pass -c to write elsewhere."
+            ),
+            SetupError::SourceMissing(path) => {
+                write!(f, "Config Error: Source file not found: {path}")
+            }
+            SetupError::Directory { cause, .. } => {
+                write!(
+                    f,
+                    "Config Error: could not create config directory: {cause}"
+                )
+            }
+            SetupError::Write { cause, .. } => {
+                write!(f, "Config Error: could not write config file: {cause}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SetupError {}
+
 /// Anything that ends a command before it finishes.
 #[derive(Debug)]
 pub enum Error {
     Config(ConfigError),
+    Setup(SetupError),
     Io(io::Error),
     Message(String),
+    /// The verb ran to its end and part of what it was asked did not happen:
+    /// its own lines or its document already say which part.
+    Unfinished(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Config(error) => error.fmt(f),
+            Error::Setup(error) => error.fmt(f),
             Error::Io(error) => error.fmt(f),
-            Error::Message(message) => f.write_str(message),
+            Error::Message(message) | Error::Unfinished(message) => f.write_str(message),
         }
     }
 }
@@ -152,6 +209,12 @@ impl std::error::Error for Error {}
 impl From<ConfigError> for Error {
     fn from(error: ConfigError) -> Error {
         Error::Config(error)
+    }
+}
+
+impl From<SetupError> for Error {
+    fn from(error: SetupError) -> Error {
+        Error::Setup(error)
     }
 }
 

@@ -10,7 +10,7 @@ pub mod term;
 pub mod view;
 pub mod watch;
 
-use crate::config::{Config, Direction, self_references};
+use crate::config::{Config, Direction};
 use crate::drift::{self, Drift, DriftRow};
 use crate::engine::{Change, Kind};
 use crate::error::Result;
@@ -262,13 +262,7 @@ impl Session {
             (plan, Some(rows), None, repos)
         };
 
-        for reference in self_references(&mappings, config.provenance()) {
-            let words = run::self_reference_words(reference.role).join(" ");
-            caveats.push(format!(
-                "{} is {words}",
-                paths::tilde(&reference.config_file, config.env())
-            ));
-        }
+        caveats.extend(run::self_reference_caveats(config, &mappings));
 
         Ok(Snapshot {
             command: self.command.clone(),

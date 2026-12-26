@@ -2,9 +2,10 @@
 //! it writes, each test in a machine and a mirror of its own.
 //!
 //! The contract is that a pipe never gets the cockpit, that a run narrowed to
-//! a path touches nothing else, and that `drift` answers with an exit code a
-//! script can branch on. Without these a headless verb can drift from the
-//! screen it twins and nothing notices.
+//! a path touches nothing else, that `status --exit-code` answers with an exit
+//! code a script can branch on, and that `--json` puts one document on stdout
+//! and nothing else. Without these a headless verb can drift from the screen
+//! it twins and nothing notices.
 
 use std::fs;
 use std::path::Path;
@@ -115,6 +116,12 @@ impl World {
             .unwrap()
             .replace(&self.root, "<root>")
     }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        let output = self.run(args);
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{args:?} printed no JSON document: {error} {output:?}"))
+    }
 }
 
 #[test]
@@ -175,51 +182,591 @@ fn diff_content_prints_a_unified_diff_of_each_modified_file() {
 }
 
 #[test]
-fn drift_exits_zero_when_the_two_sides_agree() {
-    let world = World::two_way();
-    world.write("local/f", "same");
-    world.write("mirror/f", "same");
-    let output = world.run(&["drift"]);
-    assert_eq!(output.status.code(), Some(0));
-    assert!(output.stdout.is_empty());
-}
-
-#[test]
-fn drift_prints_one_field_ordered_line_a_file_and_exits_three_when_every_one_leans() {
+fn piped_status_prints_one_line_per_file_the_two_sides_disagree_on() {
     let world = World::two_way();
     world.write("local/mine", "x");
     world.write("mirror/theirs", "y");
-    let output = world.run(&["drift"]);
-    let out = String::from_utf8_lossy(&output.stdout).replace(&world.root, "<root>");
+    world.write("local/same", "s");
+    world.write("mirror/same", "s");
     assert_eq!(
-        out,
+        world.stdout(&["status"]),
         "push machine <root>/local/mine <root>/mirror/mine only on this machine\n\
          pull mirror <root>/local/theirs <root>/mirror/theirs only in the mirror\n"
     );
-    assert_eq!(output.status.code(), Some(3));
+}
+
+fn git(world: &World, args: &[&str]) {
+    let done = Command::new("git")
+        .arg("-C")
+        .arg(world.at("mirror"))
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false", "-c", "gc.auto=0"])
+        .args(["-c", "maintenance.auto=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{args:?} {done:?}");
 }
 
 #[test]
-fn drift_exits_four_when_a_difference_needs_a_person_to_pick_a_direction() {
+fn status_json_is_one_document_holding_drift_repositories_caveats_mappings_and_configuration() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"cache\"]\nhooks = { post_push = \"true\" }\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$NOWHERE_SET/home\"\nonly = [\"zsh\"]\n",
+    );
+    world.write("mirror/committed", "c");
+    world.write("local/committed", "c");
+    git(&world, &["init", "-q", "-b", "main"]);
+    git(&world, &["add", "."]);
+    git(&world, &["commit", "-q", "-m", "one"]);
+    world.write("mirror/uncommitted", "u");
+    world.write("local/uncommitted", "u");
+    world.write("local/mine", "x");
+
+    assert_eq!(
+        world.json(&["status", "--json"]),
+        serde_json::json!({
+            "drift": [{
+                "lean": "push",
+                "held_by": "machine",
+                "machine": world.at("local/mine"),
+                "mirror": world.at("mirror/mine"),
+                "reason": "only on this machine",
+            }],
+            "repositories": [{
+                "root": world.at("mirror"),
+                "branch": "main",
+                "upstream": null,
+                "ahead": 0,
+                "behind": 0,
+                "dirty": 1,
+            }],
+            "caveats": ["the mirror holds 1 uncommitted file"],
+            "mappings": [
+                {
+                    "machine": world.at("local"),
+                    "mirror": world.at("mirror"),
+                    "force": true,
+                    "only": [],
+                    "ignore": ["cache"],
+                    "hooks": ["true"],
+                },
+                {
+                    "machine": world.at("home"),
+                    "mirror": "$NOWHERE_SET/home",
+                    "force": false,
+                    "only": ["zsh"],
+                    "ignore": [],
+                    "hooks": [],
+                },
+            ],
+            "configuration": {
+                "file": world.at("dotsync.toml"),
+                "pointer": null,
+                "includes": [],
+                "backups": world.at("data/dotsync/backups"),
+                "variables": [
+                    { "name": "NOWHERE_SET", "value": null },
+                    { "name": "ROOT", "value": world.root },
+                ],
+            },
+        })
+    );
+}
+
+#[test]
+fn status_json_with_the_mirror_missing_exits_1_and_says_why_in_its_caveats_and_on_stderr() {
+    let world =
+        World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
+    world.write("local/f", "x");
+    let reason = format!("{}: destination", world.at("dotfiles"));
+    let reason = reason
+        + " folder does not exist, and no git repository holds it — clone the mirror, or create the folder";
+
+    let output = world.run(&["status", "--json"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(document["caveats"], serde_json::json!([reason]));
+    assert_eq!(document["drift"], serde_json::json!([]));
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({ "error": reason, "file": null, "next": null })
+    );
+}
+
+#[test]
+fn a_fetch_that_could_not_reach_the_remote_is_a_caveat() {
+    let world = World::two_way();
+    world.write("mirror/f", "x");
+    world.write("local/f", "x");
+    git(&world, &["init", "-q", "-b", "main"]);
+    git(&world, &["add", "."]);
+    git(&world, &["commit", "-q", "-m", "one"]);
+    git(
+        &world,
+        &["remote", "add", "origin", &world.at("no-such-remote")],
+    );
+    let unreached =
+        "the mirror's remote could not be reached — what it holds there is as of the last fetch";
+
+    let fetched = world.json(&["status", "--json", "--fetch"]);
+    assert_eq!(fetched["caveats"], serde_json::json!([unreached]));
+    let unasked = world.json(&["status", "--json"]);
+    assert_eq!(unasked["caveats"], serde_json::json!([]));
+}
+
+#[test]
+fn status_exits_0_on_a_readable_drift_unless_exit_code_asks() {
     let world = World::two_way();
     world.write("local/f", "one");
     world.write("mirror/f", "two");
-    assert_eq!(world.run(&["drift"]).status.code(), Some(4));
+    for args in [&["status"][..], &["status", "--json"], &[]] {
+        assert_eq!(world.run(args).status.code(), Some(0), "{args:?}");
+    }
+    for args in [
+        &["status", "--exit-code"][..],
+        &["status", "--json", "--exit-code"],
+        &["--exit-code"],
+    ] {
+        assert_eq!(world.run(args).status.code(), Some(4), "{args:?}");
+    }
 }
 
 #[test]
-fn drift_as_json_carries_the_same_fields_as_its_line() {
+fn status_exit_code_answers_0_when_the_sides_agree_3_when_every_file_leans_one_way_4_when_one_needs_a_direction()
+ {
     let world = World::two_way();
+    let answer = || world.run(&["status", "--exit-code"]).status.code();
+    world.write("local/f", "same");
+    world.write("mirror/f", "same");
+    assert_eq!(answer(), Some(0));
     world.write("local/mine", "x");
-    let value: serde_json::Value =
-        serde_json::from_slice(&world.run(&["drift", "--json"]).stdout).unwrap();
-    let row = &value["rows"][0];
-    assert_eq!(row["lean"], "push");
-    assert_eq!(row["held_by"], "machine");
-    assert_eq!(row["machine"], world.at("local/mine"));
-    assert_eq!(row["mirror"], world.at("mirror/mine"));
-    assert_eq!(row["reason"], "only on this machine");
-    assert!(value["repos"].as_array().unwrap().is_empty());
+    assert_eq!(answer(), Some(3));
+    world.write("mirror/f", "changed, with no record of which side moved");
+    assert_eq!(answer(), Some(4));
+}
+
+#[test]
+fn status_exit_code_answers_1_when_it_could_not_compare_whatever_the_face() {
+    let world =
+        World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
+    world.write("local/f", "x");
+    for args in [
+        &["status"][..],
+        &["status", "--exit-code"],
+        &["status", "--json", "--exit-code"],
+    ] {
+        assert_eq!(world.run(args).status.code(), Some(1), "{args:?}");
+    }
+}
+
+#[test]
+fn push_json_lists_the_rows_a_run_would_change_and_writes_nothing() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nhooks = { post_push = \"true {files}\" }\n",
+    );
+    world.write("local/new", "x");
+    world.write("local/both", "one");
+    world.write("mirror/both", "two");
+
+    let preview = world.json(&["push", "--json"]);
+
+    assert_eq!(
+        preview,
+        serde_json::json!({
+            "direction": "push",
+            "rows": [
+                {
+                    "kind": "added",
+                    "machine": world.at("local/new"),
+                    "mirror": world.at("mirror/new"),
+                    "orphan": false,
+                },
+                {
+                    "kind": "modified",
+                    "machine": world.at("local/both"),
+                    "mirror": world.at("mirror/both"),
+                    "orphan": false,
+                },
+            ],
+            "skipped": [],
+            "hooks": [{
+                "command": format!("true {} {}", world.at("mirror/new"), world.at("mirror/both")),
+            }],
+        })
+    );
+    assert!(!world.exists("mirror/new"));
+    assert_eq!(world.read("mirror/both"), "two");
+    assert!(!world.exists("state"), "a preview records nothing");
+
+    let nothing = world.run(&["push", "no-such-file", "--json"]);
+    assert_eq!(nothing.status.code(), Some(0));
+    let nothing: serde_json::Value = serde_json::from_slice(&nothing.stdout).unwrap();
+    assert_eq!(nothing["rows"], serde_json::json!([]));
+}
+
+#[test]
+fn pull_json_apply_yes_reports_what_it_wrote_skipped_and_failed() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/forced\"\nremote = \"$ROOT/mirror-forced\"\nforce = true\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$NOWHERE_SET/home\"\n",
+    );
+    world.write("mirror/fresh", "new");
+    world.write("mirror/edited", "theirs");
+    world.write("local/edited", "mine");
+    world.write("mirror/thing", "a file");
+    world.write("local/thing/kept", "a folder in its place");
+    world.write("mirror-forced/kept", "same");
+    world.write("forced/kept", "same");
+    world.write("forced/stale", "gone from the mirror");
+    let sides = |machine: &str, mirror: &str| serde_json::json!({ "machine": world.at(machine), "mirror": world.at(mirror) });
+
+    let output = world.run(&["pull", "--json", "--apply", "--yes"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    let backup = report["backup"].as_str().unwrap().to_string();
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "direction": "pull",
+            "written": [
+                sides("local/fresh", "mirror/fresh"),
+                sides("local/edited", "mirror/edited"),
+            ],
+            "removed": [sides("forced/stale", "mirror-forced/stale")],
+            "failed": [{
+                "machine": world.at("local/thing"),
+                "mirror": world.at("mirror/thing"),
+                "error": format!(
+                    "Cannot overwrite directory '{}' with file '{}'",
+                    world.at("local/thing"),
+                    world.at("mirror/thing")
+                ),
+            }],
+            "skipped": [{
+                "machine": world.at("home"),
+                "mirror": "$NOWHERE_SET/home",
+                "reason": "$NOWHERE_SET not set",
+                "fix": "export it, or define it under [vars]",
+            }],
+            "hooks": [],
+            "backup": backup,
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(format!("{backup}{}", world.at("local/edited"))).unwrap(),
+        "mine"
+    );
+    assert_eq!(world.read("local/fresh"), "new");
+    assert_eq!(world.read("local/edited"), "theirs");
+    assert!(!world.exists("forced/stale"));
+    assert_eq!(world.read("local/thing/kept"), "a folder in its place");
+    assert_eq!(output.status.code(), Some(1), "a row failed");
+}
+
+#[test]
+fn two_mappings_writing_one_mirror_file_each_appear_in_written_with_their_own_machine_path() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/one\"\nremote = \"$ROOT/mirror\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/two\"\nremote = \"$ROOT/mirror\"\n",
+    );
+    world.write("local/one/f", "from one");
+    world.write("local/two/f", "from two");
+    let report = world.json(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(
+        report["written"],
+        serde_json::json!([
+            { "machine": world.at("local/one/f"), "mirror": world.at("mirror/f") },
+            { "machine": world.at("local/two/f"), "mirror": world.at("mirror/f") },
+        ])
+    );
+    assert_eq!(world.read("mirror/f"), "from two");
+}
+
+#[test]
+fn an_apply_in_which_every_mapping_was_skipped_exits_1_and_one_beside_a_mapping_that_applied_exits_0()
+ {
+    let none =
+        World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
+    none.write("local/f", "x");
+    let output = none.run(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["skipped"][0]["mirror"], none.at("dotfiles"));
+    assert_eq!(report["written"], serde_json::json!([]));
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({ "error": "every mapping was skipped", "file": null, "next": null })
+    );
+    let plain = none.run(&["push", "--apply", "--yes"]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert_eq!(
+        none.run(&["push", "--json"]).status.code(),
+        Some(0),
+        "a preview"
+    );
+
+    let some = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$NOWHERE_SET/home\"\n",
+    );
+    some.write("local/f", "x");
+    for face in [&["--json"][..], &[]] {
+        let output = some.run(&[&["push", "--apply", "--yes"], face].concat());
+        assert_eq!(output.status.code(), Some(0), "{face:?}");
+    }
+    let report = some.json(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(report["skipped"][0]["mirror"], "$NOWHERE_SET/home");
+}
+
+#[test]
+fn an_apply_that_could_not_write_a_row_exits_1_and_names_it_in_failed() {
+    let world = World::two_way();
+    world.write("local/thing", "a file");
+    world.write("mirror/thing/kept", "a folder in its place");
+    world.write("local/other", "x");
+
+    let preview = world.run(&["push"]);
+    assert_eq!(preview.status.code(), Some(0), "a preview fails nothing");
+
+    let output = world.run(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["failed"][0]["machine"], world.at("local/thing"));
+    assert_eq!(report["failed"][0]["mirror"], world.at("mirror/thing"));
+    assert_eq!(
+        report["written"],
+        serde_json::json!([{ "machine": world.at("local/other"), "mirror": world.at("mirror/other") }])
+    );
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({ "error": "1 file failed", "file": null, "next": null })
+    );
+
+    let plain = world.run(&["push", "--apply", "--yes"]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert!(
+        plain.stderr.is_empty(),
+        "its lines already say it: {plain:?}"
+    );
+}
+
+#[test]
+fn a_hook_that_failed_exits_1_whichever_face_answers() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nhooks = { post_push = \"exit 3\" }\n",
+    );
+    world.write("local/a", "x");
+    let plain = world.run(&["push", "--apply", "--yes"]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert_eq!(world.read("mirror/a"), "x");
+
+    world.write("local/b", "x");
+    let output = world.run(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["hooks"],
+        serde_json::json!([{ "command": "exit 3", "succeeded": false, "stderr": "" }])
+    );
+    assert_eq!(report["failed"], serde_json::json!([]));
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({ "error": "1 hook failed", "file": null, "next": null })
+    );
+}
+
+#[test]
+fn with_json_nothing_but_the_document_reaches_stdout() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nhooks = { post_sync = \"echo from the hook\" }\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/gone\"\nremote = \"$ROOT/gone-too\"\n",
+    );
+    world.write("local/f", "x");
+    world.write("mirror/g", "y");
+    for args in [
+        &["status", "--json"][..],
+        &["status", "--json", "--exit-code"],
+        &["push", "--json"],
+        &["pull", "--json"],
+        &["push", "--json", "--force-hooks"],
+        &["pull", "--json", "--apply", "--yes"],
+        &["push", "--json", "--apply", "--yes", "--force-hooks"],
+    ] {
+        let output = world.run(args);
+        let printed = String::from_utf8_lossy(&output.stdout);
+        let mut documents = serde_json::Deserializer::from_str(&printed).into_iter();
+        let first: Option<Result<serde_json::Value, _>> = documents.next();
+        assert!(matches!(first, Some(Ok(_))), "{args:?} {printed}");
+        assert!(documents.next().is_none(), "{args:?} {printed}");
+        assert_eq!(printed.lines().count(), 1, "{args:?} {printed}");
+    }
+}
+
+#[test]
+fn with_json_a_configuration_that_cannot_load_is_one_object_on_stderr_naming_the_next_command() {
+    let world = World::two_way();
+    let nowhere = world.at("nowhere.toml");
+    for verb in ["status", "push", "pull"] {
+        let output = world
+            .command_as_typed(&[verb, "--json", "-c", &nowhere])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{verb}");
+        assert!(output.stdout.is_empty(), "{verb} {output:?}");
+        let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(
+            failure,
+            serde_json::json!({
+                "error": format!("Config file not found: {nowhere}"),
+                "file": nowhere,
+                "next": format!("dotsync setup -c {nowhere}"),
+            }),
+            "{verb}"
+        );
+    }
+
+    let spaced = world.at("my config/dotsync.toml");
+    let output = world
+        .command_as_typed(&["status", "--json", "-c", &spaced])
+        .output()
+        .unwrap();
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    let next = failure["next"].as_str().unwrap();
+    let ran = Command::new("sh")
+        .args([
+            "-c",
+            &next.replacen("dotsync", env!("CARGO_BIN_EXE_dotsync"), 1),
+        ])
+        .env("HOME", world.at("home"))
+        .status();
+    assert!(ran.unwrap().success(), "{next}");
+    assert!(world.exists("my config/dotsync.toml"), "{next}");
+
+    world.write(
+        "dotsync.toml",
+        "[[sync.mappings]]\nlocal = \"a\"\nremot = \"b\"\n",
+    );
+    let output = world.run(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({
+            "error": "Config Error: Configuration error in sync.mappings #1: Each mapping must have 'local' and 'remote' keys.",
+            "file": world.at("dotsync.toml"),
+            "next": null,
+        })
+    );
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_stops_the_run_with_its_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::two_way();
+    world.write("local/locked/f", "x");
+    let locked = world.at("local/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let output = world.run(&["push", "--json"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(failure["file"], locked, "{failure}");
+    assert_eq!(failure["next"], serde_json::Value::Null);
+}
+
+#[test]
+fn json_never_opens_the_cockpit_and_never_prompts() {
+    let world = World::two_way();
+    world.write("local/f", "x");
+    for args in [
+        &["status", "--json"][..],
+        &["push", "--json"],
+        &["pull", "--json"],
+    ] {
+        assert!(world.json(args).is_object(), "{args:?}");
+    }
+
+    let unconfirmed = world.run(&["push", "--json", "--apply"]);
+    assert_eq!(unconfirmed.status.code(), Some(2));
+    assert!(unconfirmed.stdout.is_empty(), "{unconfirmed:?}");
+    assert!(!world.exists("mirror/f"));
+}
+
+#[test]
+fn drift_and_mappings_are_usage_errors() {
+    let world = World::two_way();
+    for args in [
+        &["drift"][..],
+        &["drift", "--json"],
+        &["mappings"],
+        &["mappings", "--json"],
+    ] {
+        let output = world.run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn the_help_lists_every_exit_code_a_verb_can_answer_with() {
+    let world = World::two_way();
+    let help = world.stdout(&["--help"]);
+    let listed = help.split("Exit codes:").nth(1).expect(&help);
+    let codes: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(codes, ["0", "1", "2", "3", "4"], "{help}");
+
+    world.write("local/mine", "x");
+    let mut answered = vec![
+        world.run(&["push"]).status.code(),
+        world
+            .command_as_typed(&["status", "-c", "/nowhere"])
+            .status()
+            .unwrap()
+            .code(),
+        world.run(&["drift"]).status.code(),
+        world.run(&["status", "--exit-code"]).status.code(),
+    ];
+    world.write("local/f", "one");
+    world.write("mirror/f", "two");
+    answered.push(world.run(&["status", "--exit-code"]).status.code());
+    let listed: Vec<Option<i32>> = codes.iter().map(|code| code.parse().ok()).collect();
+    assert_eq!(answered, listed);
+}
+
+#[test]
+fn an_agent_applies_one_file_it_read_from_status_and_status_then_agrees() {
+    let world = World::two_way();
+    world.write("local/nvim/init.lua", "set number\n");
+
+    let status = world.json(&["status", "--json"]);
+    let drifting = status["drift"][0]["machine"].as_str().unwrap();
+    assert_eq!(status["drift"][0]["lean"], "push");
+
+    let applied = world.json(&["push", drifting, "--json", "--apply", "--yes"]);
+    assert_eq!(applied["written"][0]["machine"], drifting);
+    assert_eq!(
+        applied["written"][0]["mirror"],
+        status["drift"][0]["mirror"]
+    );
+    assert_eq!(applied["failed"], serde_json::json!([]));
+
+    assert_eq!(world.read("mirror/nvim/init.lua"), "set number\n");
+    let after = world.run(&["status", "--json", "--exit-code"]);
+    assert_eq!(after.status.code(), Some(0));
+    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(after["drift"], serde_json::json!([]));
 }
 
 #[test]
@@ -229,7 +776,7 @@ fn a_file_synced_by_a_run_then_edited_on_one_side_leans_away_from_that_side() {
     world.run(&["push", "--apply", "--yes"]);
     world.write("mirror/f", "v2, from another machine");
 
-    let out = world.stdout(&["drift"]);
+    let out = world.stdout(&["status"]);
 
     assert!(out.starts_with("pull both "), "{out}");
     assert!(
@@ -275,7 +822,10 @@ fn setup_writes_a_starter_once_and_refuses_to_replace_it() {
     assert!(world.exists("dotsync.toml"));
     let second = world.run(&["setup"]);
     assert_eq!(second.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&second.stderr).contains("already exists"));
+    assert_eq!(
+        String::from_utf8_lossy(&second.stderr).lines().next(),
+        Some(format!("Config Error: {} already exists.", world.at("dotsync.toml")).as_str())
+    );
 }
 
 #[test]
@@ -304,7 +854,7 @@ fn a_pipe_gets_the_plain_lines_for_a_missing_configuration_and_for_setup() {
             .output()
             .unwrap()
     };
-    for args in [&["status"][..], &[], &["drift"], &["watch"]] {
+    for args in [&["status"][..], &[], &["watch"]] {
         let missing = run(args);
         assert!(
             String::from_utf8_lossy(&missing.stderr).starts_with("Config file not found: "),
@@ -320,32 +870,7 @@ fn a_pipe_gets_the_plain_lines_for_a_missing_configuration_and_for_setup() {
 }
 
 #[test]
-fn mappings_prints_one_line_a_mapping_with_its_flags_scope_path_and_destination() {
-    let world = World::new(
-        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"cache\"]\n\n[[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$ROOT/mirror/home\"\n",
-    );
-    world.write("mirror/home/kept", "");
-    let output = world.run(&["mappings"]);
-    assert_eq!(output.status.code(), Some(0));
-    let text = String::from_utf8_lossy(&output.stdout);
-    let rows: Vec<Vec<&str>> = text
-        .lines()
-        .map(|line| line.split_whitespace().collect())
-        .collect();
-    assert_eq!(rows.len(), 2, "{text}");
-    assert_eq!(rows[0][0], "!x", "{text}");
-    assert_eq!(rows[1][0], "-", "{text}");
-    assert!(rows.iter().all(|row| row.len() == 4), "{text}");
-    assert!(!text.contains('\u{1b}'), "a pipe gets no escape");
-
-    let json = world.run(&["mappings", "--json"]);
-    let parsed: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(parsed["mappings"].as_array().unwrap().len(), 2);
-    assert_eq!(parsed["mappings"][0]["flags"], "!x");
-}
-
-#[test]
-fn a_second_drift_read_at_the_same_mirror_commit_answers_from_memory_without_walking_the_history() {
+fn a_second_status_at_the_same_mirror_commit_answers_from_memory_without_walking_the_history() {
     let world = World::two_way();
     let git = |args: &[&str]| {
         let done = Command::new("git")
@@ -377,7 +902,7 @@ fn a_second_drift_read_at_the_same_mirror_commit_answers_from_memory_without_wal
         let _ = fs::remove_file(&trace);
         let mut command = Command::new(env!("CARGO_BIN_EXE_dotsync"));
         command
-            .args(["drift", "-c", &world.at("dotsync.toml")])
+            .args(["status", "-c", &world.at("dotsync.toml")])
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", world.at("home"))
@@ -505,7 +1030,7 @@ fn a_missing_destination_is_listed_by_a_preview_and_created_by_an_apply_either_w
 }
 
 #[test]
-fn drift_lists_what_a_folder_only_one_side_has_holds() {
+fn status_lists_what_a_folder_only_one_side_has_holds() {
     let world = World::new(
         "[[sync.mappings]]\nlocal = \"$ROOT/local/a\"\nremote = \"$ROOT/mirror/a\"\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/local/b\"\nremote = \"$ROOT/mirror/b\"\n",
@@ -514,7 +1039,7 @@ fn drift_lists_what_a_folder_only_one_side_has_holds() {
     world.write("local/a/f", "x");
     world.write("mirror/b/f", "x");
     assert_eq!(
-        world.stdout(&["drift"]),
+        world.stdout(&["status"]),
         "push machine <root>/local/a/f <root>/mirror/a/f only on this machine\n\
          pull mirror <root>/local/b/f <root>/mirror/b/f only in the mirror\n"
     );
@@ -526,7 +1051,7 @@ fn a_mapping_naming_an_unset_variable_has_no_drift() {
         "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$NOWHERE_SET/mirror\"\n",
     );
     world.write("local/f", "x");
-    let output = world.run(&["drift"]);
+    let output = world.run(&["status"]);
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
@@ -536,12 +1061,10 @@ fn the_mappings_and_invalid_paths_a_pipe_gets_hold_no_escape() {
         "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/gone\"\nremote = \"$ROOT/gone-too\"\n",
     );
-    for args in [["status", "-v"], ["push", "-v"]] {
-        let out = world.stdout(&args);
-        assert!(out.contains("  $ROOT/local → $ROOT/mirror\n"), "{out}");
-        assert!(out.contains("Invalid Paths (1):"), "{out}");
-        assert!(!out.contains('\x1b'), "{out}");
-    }
+    let out = world.stdout(&["push", "-v"]);
+    assert!(out.contains("  $ROOT/local → $ROOT/mirror\n"), "{out}");
+    assert!(out.contains("Invalid Paths (1):"), "{out}");
+    assert!(!out.contains('\x1b'), "{out}");
 }
 
 #[test]
@@ -652,9 +1175,7 @@ fn no_command_prints_into_a_pipe_what_status_prints() {
     world.write("local/new", "x");
     let bare = world.stdout(&[]);
     assert_eq!(bare, world.stdout(&["status"]));
-    assert!(bare.contains("  $ROOT/local"), "{bare}");
-    assert!(!bare.contains("Differences:"), "{bare}");
-    assert_eq!(world.stdout(&["-v"]), world.stdout(&["status", "-v"]));
+    assert!(bare.starts_with("push machine "), "{bare}");
 }
 
 #[test]
@@ -675,6 +1196,12 @@ fn a_verb_or_a_flag_the_surface_dropped_is_a_usage_error() {
         &["status", "--quiet"],
         &["status", "--apply"],
         &["--apply"],
+        &["push", "--fetch"],
+        &["pull", "--fetch"],
+        &["push", "--quiet", "--diff-content"],
+        &["push", "--json", "--no-tui"],
+        &["status", "--json", "--no-tui"],
+        &["status", "--exit-code", "--no-tui"],
     ] {
         assert_eq!(world.run(args).status.code(), Some(2), "{args:?}");
     }
@@ -691,7 +1218,7 @@ fn a_flag_ahead_of_a_verb_is_a_usage_error() {
         let refused = world.command_as_typed(args).output().unwrap();
         assert_eq!(refused.status.code(), Some(2), "{args:?}");
     }
-    for args in [&["pull", "--fetch", "-c", &config][..], &["-c", &config]] {
+    for args in [&["status", "--fetch", "-c", &config][..], &["-c", &config]] {
         let read = world.command_as_typed(args).output().unwrap();
         assert_eq!(read.status.code(), Some(0), "{args:?}");
     }
@@ -1106,7 +1633,7 @@ fn the_content_diff_of_a_pipe_in_a_files_place_names_it_and_does_not_read_it() {
 }
 
 #[test]
-fn drift_reads_two_links_that_lead_to_pipes_without_opening_them() {
+fn status_reads_two_links_that_lead_to_pipes_without_opening_them() {
     let world = World::two_way();
     world.pipe("home/p");
     world.pipe("home/q");
@@ -1118,7 +1645,7 @@ fn drift_reads_two_links_that_lead_to_pipes_without_opening_them() {
         .status();
     assert!(init.unwrap().success());
 
-    let unrecorded = world.stdout_in_time(&["drift"]);
+    let unrecorded = world.stdout_in_time(&["status"]);
     assert!(unrecorded.contains("lp"), "{unrecorded}");
 
     let at = world.at("local/lp");
@@ -1127,7 +1654,7 @@ fn drift_reads_two_links_that_lead_to_pipes_without_opening_them() {
         "state/dotsync/synced.json",
         &format!("{{\"{at}\":{{\"hash\":\"0\",\"remote\":\"{remote}\",\"at\":0}}}}"),
     );
-    let recorded = world.stdout_in_time(&["drift"]);
+    let recorded = world.stdout_in_time(&["status"]);
     assert!(recorded.contains("lp"), "{recorded}");
 }
 
@@ -1387,8 +1914,14 @@ fn a_push_never_founds_the_repository_the_mirror_is_and_says_what_to_do() {
         "{out}"
     );
     assert!(!world.exists("dotfiles"));
-    let drift = world.stdout(&["drift", "--json"]);
-    assert!(drift.contains("clone the mirror"), "{drift}");
+    let status = world.json(&["status", "--json"]);
+    assert_eq!(
+        status["caveats"],
+        serde_json::json!([format!(
+            "{}: destination folder does not exist, and no git repository holds it — clone the mirror, or create the folder",
+            world.at("dotfiles/config/nvim")
+        )])
+    );
 
     fs::create_dir_all(world.at("dotfiles/.git")).unwrap();
     world.run(&["push", "--apply", "--yes"]);
@@ -1487,11 +2020,11 @@ fn a_filter_reads_the_path_inside_the_mapping_whatever_characters_its_own_folder
 }
 
 #[test]
-fn drift_fails_and_says_why_when_the_mirror_is_not_there() {
+fn status_fails_and_says_why_when_the_mirror_is_not_there() {
     let world =
         World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
     world.write("local/f", "x");
-    let output = world.run(&["drift"]);
+    let output = world.run(&["status"]);
     assert_eq!(output.status.code(), Some(1));
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("clone the mirror"), "{said}");
@@ -1500,7 +2033,7 @@ fn drift_fails_and_says_why_when_the_mirror_is_not_there() {
 #[test]
 fn status_takes_only_the_flags_it_reads() {
     let world = World::two_way();
-    for given in ["nvim", "--diff-content"] {
+    for given in ["nvim", "--diff-content", "--verbose"] {
         assert_eq!(
             world.run(&["status", given]).status.code(),
             Some(2),

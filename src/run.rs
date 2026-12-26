@@ -2,8 +2,11 @@
 //! an unattended run receive, and what `--apply` always runs as. The order
 //! and the words of every section are a contract scripts compare, so a new
 //! fact gets a new section or a new verb, never a change to a line here.
+//! `--json` gets the same run as one document, which logs nothing.
 
 use std::io::{BufRead, Write};
+
+use serde_json::{Value, json};
 
 use crate::config::{Config, Direction, Role, self_references};
 use crate::engine::Kind;
@@ -11,7 +14,7 @@ use crate::error::Result;
 use crate::hook;
 use crate::mapping::Mapping;
 use crate::paths;
-use crate::plan::{self, Filter, Plan};
+use crate::plan::{self, Filter, Plan, Report, Row};
 use crate::render::{Colors, Icons, Logger};
 use crate::state::SyncState;
 use crate::textdiff;
@@ -24,8 +27,6 @@ pub struct Options {
     pub verbose: bool,
     pub force_hooks: bool,
     pub diff_content: bool,
-    /// The options and the mappings and no differences: what `status` prints.
-    pub config_only: bool,
 }
 
 pub struct Run<'a> {
@@ -43,24 +44,16 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    pub fn execute(&mut self) -> Result<()> {
+    /// Prints the run, and applies it when asked. Answers with what was asked
+    /// and did not happen, `None` when everything did.
+    pub fn execute(&mut self) -> Result<Option<String>> {
         let mappings = self.config.mappings();
-        let Options {
-            verbose,
-            quiet,
-            config_only,
-            ..
-        } = self.options;
-        let configuration = verbose || config_only;
+        let Options { verbose, quiet, .. } = self.options;
 
-        if configuration {
-            self.show_options();
-        }
         if verbose {
+            self.show_options();
             self.show_env_vars(&mappings);
             show_mappings_legend(&mut self.log, &self.icons);
-        }
-        if configuration {
             show_mappings(&mut self.log, &self.icons, &mappings);
         }
         show_invalid_paths(&mut self.log, &mappings);
@@ -75,7 +68,7 @@ impl Run<'_> {
         if plan.has_differences() && verbose {
             self.show_differences_legend();
         }
-        if !(quiet || config_only) {
+        if !quiet {
             self.show_differences(&plan);
             if self.options.diff_content {
                 self.show_diff_content(&plan);
@@ -83,7 +76,7 @@ impl Run<'_> {
             self.show_hooks_preview(&plan);
         }
         if !self.options.apply {
-            return Ok(());
+            return Ok(None);
         }
 
         self.show_caveats();
@@ -92,14 +85,15 @@ impl Run<'_> {
             && !self.options.quiet
             && !self.confirm(&plan)
         {
-            return Ok(());
+            return Ok(None);
         }
-        self.apply(&plan);
+        let report = apply(self.config, &self.options, &self.filter, &plan);
+        self.show_applied(&plan, &report);
         self.log.action(match self.direction {
             Direction::Pull => "Mappings pulled",
             Direction::Push => "Mappings pushed",
         });
-        Ok(())
+        Ok(report.shortfall())
     }
 
     fn show_options(&mut self) {
@@ -247,25 +241,7 @@ impl Run<'_> {
         answer.trim().eq_ignore_ascii_case("y")
     }
 
-    fn apply(&mut self, plan: &Plan) {
-        let mut state = SyncState::load(&self.config.state_path());
-        // Orphans alone are not a difference, and wait for a run that has one.
-        let rows = if plan.has_differences() {
-            plan.rows()
-        } else {
-            Vec::new()
-        };
-        let mut report = plan::apply_rows(
-            self.config,
-            self.direction,
-            &plan.mappings,
-            &rows,
-            &mut state,
-        );
-        if self.filter.is_empty() {
-            report.hooks.extend(self.finish_whole(plan, &mut state));
-        }
-
+    fn show_applied(&mut self, plan: &Plan, report: &Report) {
         if let Some(backup) = &report.backup {
             self.log.action("Backup created:");
             self.log.plain(&format!("  {backup}"));
@@ -284,7 +260,11 @@ impl Run<'_> {
             }
         }
         for orphan in &plan.orphans {
-            if report.removed.contains(&orphan.path) {
+            if report
+                .removed
+                .iter()
+                .any(|row| row.orphan && row.change.dest == orphan.path)
+            {
                 self.log.log(
                     &format!("{}{}", self.icons.removed, orphan.path),
                     self.colors.removals.or(Some(88)),
@@ -294,38 +274,6 @@ impl Run<'_> {
             }
         }
         self.show_hook_outcomes(&report.hooks);
-    }
-
-    /// What a run of every file does past its rows: records the files the two
-    /// sides already agreed on, and the files each `only` mapping now holds,
-    /// and under `--force-hooks` runs the hooks of the mappings with nothing to write.
-    fn finish_whole(&self, plan: &Plan, state: &mut SyncState) -> Vec<hook::Outcome> {
-        let valid = || {
-            plan.mappings
-                .iter()
-                .zip(&plan.diffs)
-                .filter_map(|(mapping, diff)| diff.as_ref().map(|diff| (mapping, diff)))
-        };
-        for (mapping, _) in valid().filter(|(_, diff)| diff.any()) {
-            plan::observe_synced(state, self.direction, mapping);
-        }
-        let _ = state.save();
-        if self.direction == Direction::Pull && plan.has_differences() {
-            let pulled: Vec<&Mapping> = valid().map(|(mapping, _)| mapping).collect();
-            plan::record_manifests(&pulled, &self.config.manifests_root());
-        }
-        if !self.options.force_hooks {
-            return Vec::new();
-        }
-        // The rows ran the hooks of each mapping they wrote to.
-        valid()
-            .filter(|(_, diff)| diff.count(Kind::Added) + diff.count(Kind::Modified) == 0)
-            .filter_map(|(mapping, diff)| {
-                let files = plan::changed_for_hooks(mapping, diff, true)?;
-                Some(hook::execute(mapping, &files))
-            })
-            .flatten()
-            .collect()
     }
 
     fn show_hook_outcomes(&mut self, outcomes: &[hook::Outcome]) {
@@ -343,6 +291,194 @@ impl Run<'_> {
             }
         }
     }
+}
+
+/// Orphans alone are not a difference, and wait for a run that has one.
+fn rows_to_apply(plan: &Plan) -> Vec<Row> {
+    if plan.has_differences() {
+        plan.rows()
+    } else {
+        Vec::new()
+    }
+}
+
+fn apply(config: &Config, options: &Options, filter: &Filter, plan: &Plan) -> Report {
+    let mut state = SyncState::load(&config.state_path());
+    let mut report = plan::apply_rows(
+        config,
+        plan.direction,
+        &plan.mappings,
+        &rows_to_apply(plan),
+        &mut state,
+    );
+    if filter.is_empty() {
+        report
+            .hooks
+            .extend(finish_whole(config, options.force_hooks, plan, &mut state));
+    }
+    report
+}
+
+/// What a run of every file does past its rows: records the files the two
+/// sides already agreed on, and the files each `only` mapping now holds,
+/// and under `--force-hooks` runs the hooks of the mappings with nothing to write.
+fn finish_whole(
+    config: &Config,
+    force_hooks: bool,
+    plan: &Plan,
+    state: &mut SyncState,
+) -> Vec<hook::Outcome> {
+    let valid = || {
+        plan.mappings
+            .iter()
+            .zip(&plan.diffs)
+            .filter_map(|(mapping, diff)| diff.as_ref().map(|diff| (mapping, diff)))
+    };
+    for (mapping, _) in valid().filter(|(_, diff)| diff.any()) {
+        plan::observe_synced(state, plan.direction, mapping);
+    }
+    let _ = state.save();
+    if plan.direction == Direction::Pull && plan.has_differences() {
+        let pulled: Vec<&Mapping> = valid().map(|(mapping, _)| mapping).collect();
+        plan::record_manifests(&pulled, &config.manifests_root());
+    }
+    if !force_hooks {
+        return Vec::new();
+    }
+    // The rows ran the hooks of each mapping they wrote to.
+    valid()
+        .filter(|(_, diff)| diff.count(Kind::Added) + diff.count(Kind::Modified) == 0)
+        .filter_map(|(mapping, diff)| {
+            let files = plan::changed_for_hooks(mapping, diff, true)?;
+            Some(hook::execute(mapping, &files))
+        })
+        .flatten()
+        .collect()
+}
+
+/// How every document names a pair of paths: by the side each is on, never by
+/// the direction of a run, both expanded, and `null` for a side that has none.
+pub fn sided(direction: Direction, src: &str, dest: &str, mut rest: Value) -> Value {
+    let (machine, mirror) = plan::sides(direction, src, dest);
+    let side = |path: &str| (!path.is_empty()).then(|| path.to_string());
+    rest["machine"] = json!(side(machine));
+    rest["mirror"] = json!(side(mirror));
+    rest
+}
+
+/// A mapping's two sides, for a document. A side that names an unset variable
+/// stays as it is written: expanded, it would name a path nobody meant.
+pub fn mapping_sided(direction: Direction, mapping: &Mapping, rest: Value) -> Value {
+    let shown = |real: &str, written: &str| {
+        let unset = |name: &String| mapping.env().get(name).is_none();
+        if paths::extract_env_vars(written).iter().any(unset) {
+            written.to_string()
+        } else {
+            real.to_string()
+        }
+    };
+    sided(
+        direction,
+        &shown(mapping.src(), mapping.original_src()),
+        &shown(mapping.dest(), mapping.original_dest()),
+        rest,
+    )
+}
+
+/// A push or a pull as one JSON document, and what was asked and did not
+/// happen: the rows it would change, or under `--apply` what it wrote,
+/// removed and failed to, and either way the mappings it left out as
+/// invalid. It asks nothing and prints nothing.
+pub fn document(
+    config: &Config,
+    direction: Direction,
+    options: &Options,
+    filter: &Filter,
+) -> Result<(Value, Option<String>)> {
+    let plan = Plan::compute(
+        config.mappings(),
+        direction,
+        &config.manifests_root(),
+        filter,
+    )?;
+    let of = |row: &Row, rest: Value| sided(direction, &row.change.src, &row.change.dest, rest);
+    let skipped: Vec<Value> = plan
+        .mappings
+        .iter()
+        .filter_map(|mapping| {
+            let (reason, fix) = mapping.invalidity()?.words();
+            let rest = json!({ "reason": reason, "fix": fix });
+            Some(mapping_sided(direction, mapping, rest))
+        })
+        .collect();
+    if !options.apply {
+        let rows: Vec<Value> = rows_to_apply(&plan)
+            .iter()
+            .map(|row| {
+                of(
+                    row,
+                    json!({ "kind": row.change.kind.word(), "orphan": row.orphan }),
+                )
+            })
+            .collect();
+        let hooks: Vec<Value> = plan
+            .hook_preview(options.force_hooks)
+            .into_iter()
+            .map(|command| json!({ "command": command }))
+            .collect();
+        let document = json!({
+            "direction": direction.word(),
+            "rows": rows,
+            "skipped": skipped,
+            "hooks": hooks,
+        });
+        return Ok((document, None));
+    }
+    let report = apply(config, options, filter, &plan);
+    let pairs =
+        |rows: &[Row]| -> Vec<Value> { rows.iter().map(|row| of(row, json!({}))).collect() };
+    let failed: Vec<Value> = report
+        .failures
+        .iter()
+        .map(|(row, error)| of(row, json!({ "error": error.message() })))
+        .collect();
+    let hooks: Vec<Value> = report
+        .hooks
+        .iter()
+        .map(|hook| {
+            json!({
+                "command": hook.command,
+                "succeeded": hook.succeeded,
+                "stderr": hook.stderr,
+            })
+        })
+        .collect();
+    let document = json!({
+        "direction": direction.word(),
+        "written": pairs(&report.written),
+        "removed": pairs(&report.removed),
+        "failed": failed,
+        "skipped": skipped,
+        "hooks": hooks,
+        "backup": report.backup,
+    });
+    Ok((document, report.shortfall()))
+}
+
+/// Each configuration file a run would move, by its whole path, with what
+/// that means, as one line a person or a program reads before trusting the
+/// read.
+pub fn self_reference_caveats(config: &Config, mappings: &[Mapping]) -> Vec<String> {
+    self_references(mappings, config.provenance())
+        .iter()
+        .map(|reference| {
+            format!(
+                "{} is {}",
+                reference.config_file,
+                self_reference_words(reference.role).join(" ")
+            )
+        })
+        .collect()
 }
 
 /// The two lines saying what a run moving its own configuration means.

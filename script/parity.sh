@@ -11,6 +11,9 @@
 # names whatever the terminal, and the backup it announces when a pull
 # overwrites nothing, in the scenarios marked `overwrites-nothing`.
 #
+# `status` is not compared: piped, it prints the drift where the oracle prints
+# the options and the mappings (ADR 0017).
+#
 # This is a LOCAL tool, not part of the gate: it needs an oracle binary.
 #
 # Usage:  DOTSYNC_ORACLE=/path/to/older/dotsync script/parity.sh
@@ -191,7 +194,6 @@ overwrites_nothing ignore setup_ignore pull --apply --yes
 overwrites_nothing symlink setup_symlink pull --apply --yes
 overwrites_nothing glob setup_glob pull --apply --yes
 scenario force-preview setup_force pull -v
-scenario sync-status setup_sync status
 scenario sync-push-preview setup_sync push -v
 scenario sync-pull-preview setup_sync pull
 scenario sync-push-apply setup_sync push --apply --yes

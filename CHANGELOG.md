@@ -10,15 +10,27 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
+- **`--json` on `status`, `push` and `pull`.** `status --json` is one document holding the drift rows, the mirror's repositories, the caveats, the mappings and the configuration. `push --json` and `pull --json` print the rows a run would change, and with `--apply --yes` what was written, removed, skipped and failed. Every document names a pair of paths as `machine` and `mirror`. Stdout holds the document and nothing else; a failure is one JSON object on stderr with the reason, the file it is about and the next command; the cockpit never opens and nothing is asked. The new [agents guide](docs/guides/agents.md) describes the documents ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
+
+- **`status --exit-code`** answers `0` when the sides agree, `3` when they differ and each file leans to a push or to a pull, and `4` when at least one needs a direction, as `drift` did. `dotsync --help` lists every exit code.
+
 - **The full view after `enter` ticks the file and steps to the next.** `space` ticks the file and opens the next one, as it does in the list, and `J/K` step between files; the title shows whether the file is ticked and its place in the list, and the footer and the key list name both keys. Paging stays on `pgup`/`pgdn`.
 
 - **Every release carries a prebuilt Apple Silicon binary.** `dotsync-aarch64-apple-darwin.tar.gz` and its `.sha256` are attached to the release, under names that carry no version, so `releases/latest/download/` always serves the newest; the README's Installation section downloads and checks it. `make release`, on an Apple Silicon Mac with the tag checked out, runs the gate, builds the binary and publishes it; CI gates on Linux only ([ADR 0014](docs/architecture/decisions/0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md)).
 
 ### Changed
 
-- **Breaking: `dotsync` with no command runs `status`.** It printed usage. It takes `status`'s flags, opens the cockpit at a terminal and prints `status`'s plain lines into a pipe. A flag ahead of a verb is refused as a usage error, so `dotsync --fetch pull` is written `dotsync pull --fetch` ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
+- **Breaking: a run exits `1` when a file or a hook failed, or when every mapping was skipped.** It exited `0`. Its lines are unchanged. Exit `0` now means everything asked for happened, on the plain lines and under `--json` alike ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
 
-- **`drift` and `watch` report a configuration they cannot load as the other verbs do:** the labelled block at a terminal, the plain line elsewhere. They printed the plain line everywhere.
+- **A `--fetch` that cannot reach the mirror's remote says so,** as a caveat. It said nothing.
+
+- **A folder or a file that cannot be read stops the run with its path.** The message named no path.
+
+- **Breaking: `dotsync` with no command runs `status`.** It printed usage. It takes `status`'s flags, opens the cockpit at a terminal and prints `status`'s plain lines into a pipe. A flag ahead of a verb is refused as a usage error, so `dotsync -c PATH pull` is written `dotsync pull -c PATH` ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
+
+- **Breaking: a piped `status` prints the drift.** One line per file the two sides disagree on and one per mirror repository, which is what `drift` printed, in place of the options and the mappings. It exits `0` whenever it could read, and `1` when it could not compare the sides ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
+
+- **`watch` reports a configuration it cannot load as the other verbs do:** the labelled block at a terminal, the plain line elsewhere. It printed the plain line everywhere.
 
 - **A tick and the footer's enter and space caps follow the glyph set.** They are drawn from the design system's check and key decisions: an unticked row reads `[-]` in plain characters and a ticked one `[x]`, with a checkbox mark in the Unicode and Nerd Fonts sets, and the footer shows enter as `>`, `↵` or its icon and space as `_`, `⎵` or its icon.
 
@@ -30,9 +42,13 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Removed
 
-- **Breaking: the `diff` verb, the `init` alias, and the flags `--dry-run`, `--legend`, `--show-mappings`, `--show-env`, `--show-options`, `--only-config` and `--only-mappings`.** Each is a usage error. `push` previews unless it is given `--apply`, so it replaces `diff` and `--dry-run`; `setup` replaces `init`; `-v` prints every section, and `mappings` prints the mappings alone ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
+- **Breaking: `--fetch` on `push` and `pull`,** which only the cockpit preview read; `status --fetch` stays. `--diff-content` beside `--quiet`, and `--no-tui` beside `--json` or `--exit-code`, are usage errors.
 
-- **Breaking: `status` and `watch` take only the flags they read.** `status` takes `--config`, `--verbose`, `--fetch` and `--no-tui`, and no paths; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. They accepted `--apply`, `--yes` and the others and ignored them.
+- **Breaking: the `diff` verb, the `init` alias, and the flags `--dry-run`, `--legend`, `--show-mappings`, `--show-env`, `--show-options`, `--only-config` and `--only-mappings`.** Each is a usage error. `push` previews unless it is given `--apply`, so it replaces `diff` and `--dry-run`; `setup` replaces `init`; `-v` prints every section ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
+
+- **Breaking: the `drift` and `mappings` verbs.** Each is a usage error. `status` prints what `drift` printed, with `--exit-code` for its answer, and `status --json` holds what both printed with `--json`, under the keys `drift`, `repositories`, `caveats` and `mappings` ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
+
+- **Breaking: `status` and `watch` take only the flags they read.** `status` takes `--config`, `--fetch`, `--no-tui`, `--json` and `--exit-code`, and no paths; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. They accepted `--apply`, `--yes` and the others and ignored them.
 
 - **Breaking: the flags `--create-dest`, `--only-diff`, `--trace`, `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff`.** Passing one is an error. `--create-dest` is no longer needed, and the others did nothing ([#46](https://github.com/dsaenztagarro/dotsync/issues/46)).
 
@@ -42,7 +58,7 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 - **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
 
-- **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push creates it only inside a git repository, so it never takes the place of a mirror not cloned yet, and `drift` fails with the reason rather than reporting that the sides agree. A file on one side and a folder on the other is still invalid.
+- **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` lists a folder only one side has. A push creates it only inside a git repository, so it never takes the place of a mirror not cloned yet, and `status` fails with the reason rather than reporting that the sides agree. A file on one side and a folder on the other is still invalid.
 
 - **An apply writes exactly what its preview lists.** A whole run skipped a file whose name began with an ignored one, `cachet` beside an ignored `cache`, after listing it; and stopped a mapping at its first failure. A file that meets a folder of its name is now listed too, and refused with its cause.
 
