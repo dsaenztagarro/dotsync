@@ -1794,26 +1794,65 @@ mod tests {
     }
 
     #[test]
+    fn gt_in_the_full_view_leaves_it_for_the_next_view() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "\ngt");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert_eq!(lines[1], "  changes 2 ▌ mappings 1   config");
+        assert!(lines[2].starts_with("┏ 1 mapping ━━"), "{}", lines[2]);
+        press(&mut app, "\ngT");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert_eq!(lines[1], "▌ changes 2   mappings 1   config");
+        assert!(lines[2].starts_with("┏ 2 changes ━━"), "{}", lines[2]);
+    }
+
+    #[test]
     fn tab_shift_tab_and_digits_leave_the_view_where_it_is() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let (_world, mut app) = pending_push();
-        press(&mut app, "\t123");
-        app.on_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
-        assert_eq!(tab_row(&mut app, 100), "▌ changes 2   mappings 1   config");
+        press(&mut app, "gt");
+        let keys = [
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        ];
+        for key in keys {
+            app.on_key(key);
+            assert_eq!(
+                tab_row(&mut app, 100),
+                "  changes 2 ▌ mappings 1   config",
+                "{key:?}"
+            );
+        }
     }
 
     #[test]
     fn the_footer_and_the_keys_list_name_gt_for_moving_between_views() {
-        let (_world, mut app) = pending_push();
-        press(&mut app, "gt");
-        let lines = draw(&mut app, &Palette::plain(), 100, 40);
-        assert!(lines[39].contains("  gt    switch"), "{}", lines[39]);
-        assert!(!lines[39].contains("tab"), "{}", lines[39]);
-        press(&mut app, "?");
-        let keys = screen(&mut app, 100, 40);
-        assert!(keys.contains("gt gT      next, previous view"), "{keys}");
-        assert!(keys.contains("gg G       first, last row"), "{keys}");
-        assert!(!keys.contains("tab "), "{keys}");
+        let world = World::new();
+        world.write("local/mine", "x");
+        for command in ["status", "push"] {
+            let (_, mut app) = world.app(command);
+            let lines = draw(&mut app, &Palette::plain(), 100, 40);
+            assert!(lines[39].contains("  gt    "), "{}", lines[39]);
+            assert!(!lines[39].contains("tab"), "{}", lines[39]);
+            press(&mut app, "?");
+            let keys = screen(&mut app, 100, 40);
+            assert!(keys.contains("gt gT      next, previous view"), "{keys}");
+            assert!(keys.contains("gg G       first, last row"), "{keys}");
+            assert!(!keys.contains("tab "), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_footer_too_narrow_for_every_hint_keeps_gt_and_lets_the_filter_go_first() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut app) = world.app("status");
+        assert_eq!(
+            draw(&mut app, &Palette::plain(), 48, 20)[19],
+            "  j/k      _       a      p/l     gt       ?"
+        );
     }
 
     #[test]
@@ -2306,7 +2345,7 @@ mod tests {
             "a long path is cut in its middle"
         );
         assert_eq!(
-            lines[11], "  j/k      _       a       /       ?",
+            lines[11], "  j/k      _       a      gt       ?",
             "every hint is its key alone"
         );
         assert!(lines.iter().all(|line| width(line) <= 40));
@@ -2602,14 +2641,14 @@ mod tests {
         assert_eq!(
             [
                 at(&mut app, 100),
-                at(&mut app, 70),
+                at(&mut app, 72),
                 at(&mut app, 40),
                 at(&mut app, 30)
             ],
             [
-                "  j/k   move       _    tick       a    apply      /    filter     ?    keys",
-                "  j/k   move   _    tick   a    do     /    find   ?    keys",
-                "  j/k      _       a       /       ?",
+                "  j/k   move       _    tick       a    apply      /    filter    gt    switch     ?    keys",
+                "  j/k   move   _    tick   a    do     /    find  gt    view   ?    keys",
+                "  j/k      _       a      gt       ?",
                 "  j/k      a       ?",
             ]
         );

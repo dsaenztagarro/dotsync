@@ -42,4 +42,4 @@ dotsync  ›  pull                                         5 added · 4 modified
 
 
 
- j/k  move  ·   /  filter  ·   d  detail  ·   gt  switch  ·   q  quit  ·   ?  keys
+ j/k  move  ·   /  filter  ·   d  detail  ·   q  quit  ·   gt  switch  ·   ?  keys

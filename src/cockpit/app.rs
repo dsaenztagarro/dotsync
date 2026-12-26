@@ -783,12 +783,14 @@ impl App {
             return None;
         }
         // `g` prefixes a key: `gg` the top, `gt` and `gT` the next and the
-        // previous view, wrapping. Any other key after it does nothing.
+        // previous view, wrapping, from the list and out of the full view.
+        // Any other key after it does nothing.
         if after_g {
             match (key.code, &self.mode) {
                 (KeyCode::Char('g'), Mode::List) => self.move_cursor(0),
                 (KeyCode::Char('g'), _) => self.scroll_to(0),
-                (KeyCode::Char(step @ ('t' | 'T')), Mode::List) => {
+                (KeyCode::Char(step @ ('t' | 'T')), _) => {
+                    self.mode = Mode::List;
                     let views = self.tabs.len();
                     let by = if step == 't' { 1 } else { views - 1 };
                     self.tab = (self.tab + by) % views;
@@ -899,8 +901,9 @@ impl App {
         }
     }
 
-    /// The keys the footer names for the view and mode in force, at most six
-    /// and the key list last; motion and the key list never leave.
+    /// The keys the footer names for the view and mode in force, the key
+    /// list last; motion and the key list never leave. Every view's list
+    /// names the key that moves along the tab row.
     pub fn hints(&self) -> Vec<Hint<'static>> {
         const MOVE: Hint = Hint::fixed("j/k", "move");
         const KEYS: Hint = Hint::fixed("?", "keys");
@@ -911,7 +914,7 @@ impl App {
         if self.failure.is_some() {
             return vec![Hint::fixed("R", "retry"), QUIT];
         }
-        match (&self.mode, self.current()) {
+        let mut hints = match (&self.mode, self.current()) {
             (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
             (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
             (Mode::Done(_), _) => vec![Hint::fixed("esc", "back")],
@@ -947,18 +950,22 @@ impl App {
                 MOVE,
                 Hint::ranked("/", "filter", "find", 4),
                 Hint::ranked("d", "detail", "info", 3),
-                Hint::ranked("gt", "switch", "view", 2),
                 Hint::ranked("q", "quit", "quit", 1),
                 KEYS,
             ],
             (Mode::List, Tab::Config) => vec![
                 MOVE,
                 Hint::ranked("/", "filter", "find", 3),
-                Hint::ranked("gt", "switch", "view", 2),
                 Hint::ranked("q", "quit", "quit", 1),
                 KEYS,
             ],
+        };
+        // Ranked with the filter and placed after it, so the filter is the
+        // one that gives way first.
+        if self.mode == Mode::List {
+            hints.insert(hints.len() - 1, Hint::ranked("gt", "switch", "view", 2));
         }
+        hints
     }
 
     /// The line left in the scrollback when the cockpit closes.
@@ -1467,7 +1474,6 @@ pub(crate) mod tests {
     fn the_footer_names_only_keys_that_act_in_the_view_and_ends_on_the_key_list() {
         let world = World::new();
         let (_, mut app) = world.app("push");
-        assert!(app.hints().len() <= 6);
         assert_eq!(app.hints().last(), Some(&Hint::fixed("?", "keys")));
         assert_eq!(app.hints().first().and_then(|hint| hint.rank), None);
         press(&mut app, "gt");
