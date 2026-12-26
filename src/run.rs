@@ -44,7 +44,9 @@ pub struct Run<'a> {
 }
 
 impl Run<'_> {
-    pub fn execute(&mut self) -> Result<()> {
+    /// Prints the run, and applies it when asked. Answers with what was asked
+    /// and did not happen, `None` when everything did.
+    pub fn execute(&mut self) -> Result<Option<String>> {
         let mappings = self.config.mappings();
         let Options { verbose, quiet, .. } = self.options;
 
@@ -74,7 +76,7 @@ impl Run<'_> {
             self.show_hooks_preview(&plan);
         }
         if !self.options.apply {
-            return Ok(());
+            return Ok(None);
         }
 
         self.show_caveats();
@@ -83,15 +85,15 @@ impl Run<'_> {
             && !self.options.quiet
             && !self.confirm(&plan)
         {
-            return Ok(());
+            return Ok(None);
         }
-        let report = self.apply(&plan);
+        let report = apply(self.config, &self.options, &self.filter, &plan);
         self.show_applied(&plan, &report);
         self.log.action(match self.direction {
             Direction::Pull => "Mappings pulled",
             Direction::Push => "Mappings pushed",
         });
-        Ok(())
+        Ok(report.shortfall())
     }
 
     fn show_options(&mut self) {
@@ -239,98 +241,6 @@ impl Run<'_> {
         answer.trim().eq_ignore_ascii_case("y")
     }
 
-    /// The run as one JSON document: the rows it would change, or under
-    /// `--apply` what it wrote, removed and failed to, and either way the
-    /// mappings it skipped as invalid. It asks nothing.
-    pub fn document(&self) -> Result<Value> {
-        let plan = Plan::compute(
-            self.config.mappings(),
-            self.direction,
-            &self.config.manifests_root(),
-            &self.filter,
-        )?;
-        let skipped: Vec<Value> = plan
-            .mappings
-            .iter()
-            .filter_map(|mapping| {
-                let (reason, fix) = mapping.invalidity()?.words();
-                Some(json!({
-                    "src": mapping.original_src(),
-                    "dest": mapping.original_dest(),
-                    "reason": reason,
-                    "fix": fix,
-                }))
-            })
-            .collect();
-        let direction = self.direction.word();
-        if !self.options.apply {
-            let rows: Vec<Value> = rows_to_apply(&plan)
-                .iter()
-                .map(|row| {
-                    json!({
-                        "kind": row.change.kind.word(),
-                        "path": row.change.display,
-                        "src": row.change.src,
-                        "dest": row.change.dest,
-                        "orphan": row.orphan,
-                    })
-                })
-                .collect();
-            let hooks: Vec<Value> = plan
-                .hook_preview(self.options.force_hooks)
-                .into_iter()
-                .map(|command| json!({ "command": command }))
-                .collect();
-            return Ok(json!({
-                "direction": direction,
-                "rows": rows,
-                "skipped": skipped,
-                "hooks": hooks,
-            }));
-        }
-        let report = self.apply(&plan);
-        let failed: Vec<Value> = report
-            .failures
-            .iter()
-            .map(|(path, error)| json!({ "path": path, "error": error.message() }))
-            .collect();
-        let hooks: Vec<Value> = report
-            .hooks
-            .iter()
-            .map(|hook| {
-                json!({
-                    "command": hook.command,
-                    "succeeded": hook.succeeded,
-                    "stderr": hook.stderr,
-                })
-            })
-            .collect();
-        Ok(json!({
-            "direction": direction,
-            "written": report.written,
-            "removed": report.removed,
-            "failed": failed,
-            "skipped": skipped,
-            "hooks": hooks,
-            "backup": report.backup,
-        }))
-    }
-
-    fn apply(&self, plan: &Plan) -> Report {
-        let mut state = SyncState::load(&self.config.state_path());
-        let mut report = plan::apply_rows(
-            self.config,
-            self.direction,
-            &plan.mappings,
-            &rows_to_apply(plan),
-            &mut state,
-        );
-        if self.filter.is_empty() {
-            report.hooks.extend(self.finish_whole(plan, &mut state));
-        }
-        report
-    }
-
     fn show_applied(&mut self, plan: &Plan, report: &Report) {
         if let Some(backup) = &report.backup {
             self.log.action("Backup created:");
@@ -362,38 +272,6 @@ impl Run<'_> {
         self.show_hook_outcomes(&report.hooks);
     }
 
-    /// What a run of every file does past its rows: records the files the two
-    /// sides already agreed on, and the files each `only` mapping now holds,
-    /// and under `--force-hooks` runs the hooks of the mappings with nothing to write.
-    fn finish_whole(&self, plan: &Plan, state: &mut SyncState) -> Vec<hook::Outcome> {
-        let valid = || {
-            plan.mappings
-                .iter()
-                .zip(&plan.diffs)
-                .filter_map(|(mapping, diff)| diff.as_ref().map(|diff| (mapping, diff)))
-        };
-        for (mapping, _) in valid().filter(|(_, diff)| diff.any()) {
-            plan::observe_synced(state, self.direction, mapping);
-        }
-        let _ = state.save();
-        if self.direction == Direction::Pull && plan.has_differences() {
-            let pulled: Vec<&Mapping> = valid().map(|(mapping, _)| mapping).collect();
-            plan::record_manifests(&pulled, &self.config.manifests_root());
-        }
-        if !self.options.force_hooks {
-            return Vec::new();
-        }
-        // The rows ran the hooks of each mapping they wrote to.
-        valid()
-            .filter(|(_, diff)| diff.count(Kind::Added) + diff.count(Kind::Modified) == 0)
-            .filter_map(|(mapping, diff)| {
-                let files = plan::changed_for_hooks(mapping, diff, true)?;
-                Some(hook::execute(mapping, &files))
-            })
-            .flatten()
-            .collect()
-    }
-
     fn show_hook_outcomes(&mut self, outcomes: &[hook::Outcome]) {
         for outcome in outcomes {
             if outcome.succeeded {
@@ -418,6 +296,179 @@ fn rows_to_apply(plan: &Plan) -> Vec<Row> {
     } else {
         Vec::new()
     }
+}
+
+fn apply(config: &Config, options: &Options, filter: &Filter, plan: &Plan) -> Report {
+    let mut state = SyncState::load(&config.state_path());
+    let mut report = plan::apply_rows(
+        config,
+        plan.direction,
+        &plan.mappings,
+        &rows_to_apply(plan),
+        &mut state,
+    );
+    if filter.is_empty() {
+        report
+            .hooks
+            .extend(finish_whole(config, options.force_hooks, plan, &mut state));
+    }
+    report
+}
+
+/// What a run of every file does past its rows: records the files the two
+/// sides already agreed on, and the files each `only` mapping now holds,
+/// and under `--force-hooks` runs the hooks of the mappings with nothing to write.
+fn finish_whole(
+    config: &Config,
+    force_hooks: bool,
+    plan: &Plan,
+    state: &mut SyncState,
+) -> Vec<hook::Outcome> {
+    let valid = || {
+        plan.mappings
+            .iter()
+            .zip(&plan.diffs)
+            .filter_map(|(mapping, diff)| diff.as_ref().map(|diff| (mapping, diff)))
+    };
+    for (mapping, _) in valid().filter(|(_, diff)| diff.any()) {
+        plan::observe_synced(state, plan.direction, mapping);
+    }
+    let _ = state.save();
+    if plan.direction == Direction::Pull && plan.has_differences() {
+        let pulled: Vec<&Mapping> = valid().map(|(mapping, _)| mapping).collect();
+        plan::record_manifests(&pulled, &config.manifests_root());
+    }
+    if !force_hooks {
+        return Vec::new();
+    }
+    // The rows ran the hooks of each mapping they wrote to.
+    valid()
+        .filter(|(_, diff)| diff.count(Kind::Added) + diff.count(Kind::Modified) == 0)
+        .filter_map(|(mapping, diff)| {
+            let files = plan::changed_for_hooks(mapping, diff, true)?;
+            Some(hook::execute(mapping, &files))
+        })
+        .flatten()
+        .collect()
+}
+
+/// How every document names a pair of paths: by the side each is on, never by
+/// the direction of a run, both expanded, and `null` for a side that has none.
+pub fn sided(direction: Direction, src: &str, dest: &str, mut rest: Value) -> Value {
+    let (machine, mirror) = plan::sides(direction, src, dest);
+    let side = |path: &str| (!path.is_empty()).then(|| path.to_string());
+    rest["machine"] = json!(side(machine));
+    rest["mirror"] = json!(side(mirror));
+    rest
+}
+
+/// A mapping's two sides, for a document. A side that names an unset variable
+/// stays as it is written: expanded, it would name a path nobody meant.
+pub fn mapping_sided(direction: Direction, mapping: &Mapping, rest: Value) -> Value {
+    let shown = |real: &str, written: &str| {
+        let unset = |name: &String| mapping.env().get(name).is_none();
+        if paths::extract_env_vars(written).iter().any(unset) {
+            written.to_string()
+        } else {
+            real.to_string()
+        }
+    };
+    sided(
+        direction,
+        &shown(mapping.src(), mapping.original_src()),
+        &shown(mapping.dest(), mapping.original_dest()),
+        rest,
+    )
+}
+
+/// A push or a pull as one JSON document, and what was asked and did not
+/// happen: the rows it would change, or under `--apply` what it wrote,
+/// removed and failed to, and either way the mappings it left out as
+/// invalid. It asks nothing and prints nothing.
+pub fn document(
+    config: &Config,
+    direction: Direction,
+    options: &Options,
+    filter: &Filter,
+) -> Result<(Value, Option<String>)> {
+    let plan = Plan::compute(
+        config.mappings(),
+        direction,
+        &config.manifests_root(),
+        filter,
+    )?;
+    let rows = rows_to_apply(&plan);
+    let of = |row: &Row, rest: Value| sided(direction, &row.change.src, &row.change.dest, rest);
+    let skipped: Vec<Value> = plan
+        .mappings
+        .iter()
+        .filter_map(|mapping| {
+            let (reason, fix) = mapping.invalidity()?.words();
+            let rest = json!({ "reason": reason, "fix": fix });
+            Some(mapping_sided(direction, mapping, rest))
+        })
+        .collect();
+    if !options.apply {
+        let rows: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                of(
+                    row,
+                    json!({ "kind": row.change.kind.word(), "orphan": row.orphan }),
+                )
+            })
+            .collect();
+        let hooks: Vec<Value> = plan
+            .hook_preview(options.force_hooks)
+            .into_iter()
+            .map(|command| json!({ "command": command }))
+            .collect();
+        let document = json!({
+            "direction": direction.word(),
+            "rows": rows,
+            "skipped": skipped,
+            "hooks": hooks,
+        });
+        return Ok((document, None));
+    }
+    let report = apply(config, options, filter, &plan);
+    let named = |display: &String, rest: Value| {
+        rows.iter()
+            .find(|row| &row.change.display == display)
+            .map(|row| of(row, rest))
+    };
+    let paths = |displays: &[String]| -> Vec<Value> {
+        displays
+            .iter()
+            .filter_map(|display| named(display, json!({})))
+            .collect()
+    };
+    let failed: Vec<Value> = report
+        .failures
+        .iter()
+        .filter_map(|(display, error)| named(display, json!({ "error": error.message() })))
+        .collect();
+    let hooks: Vec<Value> = report
+        .hooks
+        .iter()
+        .map(|hook| {
+            json!({
+                "command": hook.command,
+                "succeeded": hook.succeeded,
+                "stderr": hook.stderr,
+            })
+        })
+        .collect();
+    let document = json!({
+        "direction": direction.word(),
+        "written": paths(&report.written),
+        "removed": paths(&report.removed),
+        "failed": failed,
+        "skipped": skipped,
+        "hooks": hooks,
+        "backup": report.backup,
+    });
+    Ok((document, report.shortfall()))
 }
 
 /// Each configuration file a run would move, with what that means, as one

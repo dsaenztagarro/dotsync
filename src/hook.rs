@@ -56,7 +56,7 @@ pub fn execute(mapping: &Mapping, changed: &[String]) -> Vec<Outcome> {
 
 /// Ruby's `Shellwords.escape`: every character outside the safe set takes a
 /// backslash, a newline is quoted, and an empty string is `''`.
-fn shell_escape(text: &str) -> String {
+pub fn shell_escape(text: &str) -> String {
     if text.is_empty() {
         return "''".to_string();
     }

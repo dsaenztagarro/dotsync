@@ -305,6 +305,20 @@ impl Report {
     }
 }
 
+impl Report {
+    /// What was asked and did not happen: the rows and the hooks that failed.
+    /// `None` when everything did.
+    pub fn shortfall(&self) -> Option<String> {
+        let hooks = self.hooks.iter().filter(|hook| !hook.succeeded).count();
+        let parts: Vec<String> = [(self.failures.len(), "file"), (hooks, "hook")]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, what)| format!("{count} {what}{} failed", plural(count)))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
+    }
+}
+
 pub fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
@@ -323,7 +337,7 @@ pub fn record_manifests(mappings: &[&Mapping], manifests_root: &str) {
 }
 
 /// The machine-side and the mirror-side path of a copy made in `direction`.
-fn sides<'a>(direction: Direction, src: &'a str, dest: &'a str) -> (&'a str, &'a str) {
+pub fn sides<'a>(direction: Direction, src: &'a str, dest: &'a str) -> (&'a str, &'a str) {
     match direction {
         Direction::Push => (src, dest),
         Direction::Pull => (dest, src),

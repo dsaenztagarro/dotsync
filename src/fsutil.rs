@@ -23,11 +23,17 @@ pub fn is_symlink(path: &str) -> bool {
 
 /// Whether two regular files differ: one stat each, and bytes only when the
 /// sizes agree.
+/// Puts the path ahead of an error about it: the system's own message names
+/// none.
+fn at(path: &str) -> impl Fn(io::Error) -> io::Error + '_ {
+    move |error| io::Error::new(error.kind(), format!("{path}: {error}"))
+}
+
 pub fn files_differ(a: &str, b: &str) -> io::Result<bool> {
-    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+    if fs::metadata(a).map_err(at(a))?.len() != fs::metadata(b).map_err(at(b))?.len() {
         return Ok(true);
     }
-    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
+    let (mut fa, mut fb) = (File::open(a).map_err(at(a))?, File::open(b).map_err(at(b))?);
     let (mut buf_a, mut buf_b) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
     loop {
         let read_a = read_full(&mut fa, &mut buf_a)?;
@@ -99,14 +105,17 @@ fn visit_tree(
     if !is_directory {
         return Ok(());
     }
-    let mut names: Vec<String> = fs::read_dir(path)?
+    let mut names: Vec<String> = fs::read_dir(path)
+        .map_err(at(path))?
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     for name in names {
         let child = format!("{}/{name}", path.trim_end_matches('/'));
-        let kind = fs::symlink_metadata(&child)?.file_type();
+        let kind = fs::symlink_metadata(&child)
+            .map_err(at(&child))?
+            .file_type();
         visit_tree(&child, kind, visit)?;
     }
     Ok(())
