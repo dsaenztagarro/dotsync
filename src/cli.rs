@@ -188,8 +188,8 @@ pub fn main() -> i32 {
     let cli = Cli::parse();
     let env = Env::process();
     match cli.command.unwrap_or(Command::Status(cli.status)) {
-        Command::Pull(args) => sync(Direction::Pull, Asked::pull(&args), &env),
-        Command::Push(args) => sync(Direction::Push, Asked::push(&args), &env),
+        Command::Pull(args) => sync(Direction::Pull, Asked::run("pull", &args), &env),
+        Command::Push(args) => sync(Direction::Push, Asked::run("push", &args), &env),
         Command::Status(args) => sync(Direction::Push, Asked::status(&args), &env),
         Command::Drift(args) => drift_verb(&args, &env),
         Command::Mappings(args) => mappings_verb(&args, &env),
@@ -201,6 +201,7 @@ pub fn main() -> i32 {
 
 /// What a `push`, a `pull` or a `status` asked for, in one shape.
 struct Asked<'a> {
+    command: &'static str,
     options: Options,
     show: &'a ShowArgs,
     paths: &'a [String],
@@ -208,18 +209,10 @@ struct Asked<'a> {
 }
 
 impl<'a> Asked<'a> {
-    fn pull(args: &'a SyncArgs) -> Asked<'a> {
-        Asked::run("pull", args)
-    }
-
-    fn push(args: &'a SyncArgs) -> Asked<'a> {
-        Asked::run("push", args)
-    }
-
-    fn run(command: &str, args: &'a SyncArgs) -> Asked<'a> {
+    fn run(command: &'static str, args: &'a SyncArgs) -> Asked<'a> {
         Asked {
+            command,
             options: Options {
-                command: command.to_string(),
                 apply: args.apply,
                 yes: args.yes,
                 quiet: args.quiet,
@@ -236,8 +229,8 @@ impl<'a> Asked<'a> {
 
     fn status(args: &'a StatusArgs) -> Asked<'a> {
         Asked {
+            command: "status",
             options: Options {
-                command: "status".to_string(),
                 verbose: args.show.verbose,
                 config_only: true,
                 ..Options::default()
@@ -294,6 +287,7 @@ fn config_failed(error: &ConfigError, env: &Env) -> i32 {
 
 fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
     let Asked {
+        command,
         options,
         show,
         paths,
@@ -315,7 +309,7 @@ fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
         let session = Session {
             palette: palette_for(Some(&config), env, true),
             config,
-            command: options.command.clone(),
+            command: command.to_string(),
             direction,
             options,
             filter,
@@ -784,34 +778,26 @@ mod tests {
         assert!(cli.status.fetch && cli.status.show.no_tui && cli.status.show.verbose);
         assert_eq!(cli.status.show.config.as_deref(), Some("/x"));
         let asked = Asked::status(&cli.status);
-        assert_eq!(asked.options.command, "status");
+        assert_eq!(asked.command, "status");
         assert!(asked.options.config_only);
     }
 
     #[test]
-    fn a_flag_ahead_of_a_command_is_refused() {
-        assert!(Cli::try_parse_from(["dotsync", "--fetch", "pull"]).is_err());
-        assert!(Cli::try_parse_from(["dotsync", "pull", "--fetch", "nvim"]).is_ok());
-    }
-
-    #[test]
-    fn a_verb_or_a_flag_the_surface_dropped_is_refused() {
-        for args in [
-            &["diff"][..],
-            &["init"],
-            &["push", "--dry-run"],
-            &["push", "--legend"],
-            &["push", "--show-mappings"],
-            &["push", "--show-env"],
-            &["push", "--show-options"],
-            &["push", "--only-config"],
-            &["push", "--only-mappings"],
-            &["status", "--quiet"],
-            &["status", "--apply"],
-            &["--apply"],
-        ] {
-            let line = [&["dotsync"][..], args].concat();
-            assert!(Cli::try_parse_from(&line).is_err(), "{args:?}");
+    fn every_verb_reports_a_configuration_it_cannot_load_through_one_function() {
+        let verbs = include_str!("cli.rs").split("#[cfg(test)]").next().unwrap();
+        let loads: Vec<&str> = verbs.split("Config::load").skip(1).collect();
+        assert!(!loads.is_empty());
+        for load in loads {
+            let arm = load
+                .split("Err(error) => return ")
+                .nth(1)
+                .and_then(|rest| rest.lines().next())
+                .unwrap_or_default();
+            assert!(
+                arm.starts_with("config_failed(&error, ")
+                    || arm.starts_with("load_failed(&error, "),
+                "a configuration that fails to load goes to `{arm}`"
+            );
         }
     }
 }

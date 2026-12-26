@@ -18,7 +18,6 @@ use crate::textdiff;
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    pub command: String,
     pub apply: bool,
     pub yes: bool,
     pub quiet: bool,
@@ -27,28 +26,6 @@ pub struct Options {
     pub diff_content: bool,
     /// The options and the mappings and no differences: what `status` prints.
     pub config_only: bool,
-}
-
-/// Which sections a run prints.
-pub struct Sections {
-    pub options: bool,
-    pub env_vars: bool,
-    pub legend: bool,
-    pub mappings: bool,
-    pub differences: bool,
-}
-
-impl Sections {
-    pub fn of(options: &Options) -> Sections {
-        let all = options.verbose;
-        Sections {
-            options: all || options.config_only,
-            env_vars: all,
-            legend: all,
-            mappings: all || options.config_only,
-            differences: !(options.quiet || options.config_only),
-        }
-    }
 }
 
 pub struct Run<'a> {
@@ -68,18 +45,22 @@ pub struct Run<'a> {
 impl Run<'_> {
     pub fn execute(&mut self) -> Result<()> {
         let mappings = self.config.mappings();
-        let sections = Sections::of(&self.options);
+        let Options {
+            verbose,
+            quiet,
+            config_only,
+            ..
+        } = self.options;
+        let configuration = verbose || config_only;
 
-        if sections.options {
+        if configuration {
             self.show_options();
         }
-        if sections.env_vars {
+        if verbose {
             self.show_env_vars(&mappings);
-        }
-        if sections.legend {
             show_mappings_legend(&mut self.log, &self.icons);
         }
-        if sections.mappings {
+        if configuration {
             show_mappings(&mut self.log, &self.icons, &mappings);
         }
         show_invalid_paths(&mut self.log, &mappings);
@@ -91,10 +72,10 @@ impl Run<'_> {
             &self.config.manifests_root(),
             &self.filter,
         )?;
-        if plan.has_differences() && sections.legend {
+        if plan.has_differences() && verbose {
             self.show_differences_legend();
         }
-        if sections.differences {
+        if !(quiet || config_only) {
             self.show_differences(&plan);
             if self.options.diff_content {
                 self.show_diff_content(&plan);

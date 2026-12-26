@@ -59,10 +59,16 @@ impl World {
     }
 
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.command_as_typed(args);
+        command.args(["-c", &self.at("dotsync.toml")]);
+        command
+    }
+
+    /// The arguments alone, for a test that places `-c` itself.
+    fn command_as_typed(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_dotsync"));
         command
             .args(args)
-            .args(["-c", &self.at("dotsync.toml")])
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", self.at("home"))
@@ -659,11 +665,35 @@ fn a_verb_or_a_flag_the_surface_dropped_is_a_usage_error() {
         &["init"],
         &["push", "--dry-run"],
         &["push", "--legend"],
+        &["push", "--show-mappings"],
+        &["push", "--show-env"],
+        &["push", "--show-options"],
+        &["push", "--only-config"],
         &["push", "--only-mappings"],
         &["watch", "--show-mappings"],
         &["status", "--show-env"],
+        &["status", "--quiet"],
+        &["status", "--apply"],
+        &["--apply"],
     ] {
         assert_eq!(world.run(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn a_flag_ahead_of_a_verb_is_a_usage_error() {
+    let world = World::two_way();
+    let config = world.at("dotsync.toml");
+    for args in [
+        &["--fetch", "pull", "-c", &config][..],
+        &["-c", &config, "status"],
+    ] {
+        let refused = world.command_as_typed(args).output().unwrap();
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+    }
+    for args in [&["pull", "--fetch", "-c", &config][..], &["-c", &config]] {
+        let read = world.command_as_typed(args).output().unwrap();
+        assert_eq!(read.status.code(), Some(0), "{args:?}");
     }
 }
 
@@ -1470,13 +1500,7 @@ fn drift_fails_and_says_why_when_the_mirror_is_not_there() {
 #[test]
 fn status_takes_only_the_flags_it_reads() {
     let world = World::two_way();
-    for given in [
-        "nvim",
-        "--diff-content",
-        "--only-config",
-        "--only-mappings",
-        "--show-mappings",
-    ] {
+    for given in ["nvim", "--diff-content"] {
         assert_eq!(
             world.run(&["status", given]).status.code(),
             Some(2),
