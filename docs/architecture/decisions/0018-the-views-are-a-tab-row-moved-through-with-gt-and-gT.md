@@ -34,7 +34,8 @@ Neither the design system nor the widget crate had a tab component, so every cli
 - **A count where the view has a natural one.** The views that list rows show how many they hold before any filter; the view of settings shows none. While a read is in flight or has failed no view shows a count, as the panel's count slot shows none.
 - **The row shortens, it never leaves.** Too wide for the terminal, it first loses every count and then draws each idle view as its initial. The selected view's name is never cut. The views are worded so that the shortest form fits the forty-column floor.
 - **The row costs the body one row.** The heights under which the detail panel is not drawn, and under which the caveats and the column header give way, are measured on the body, so the tab row is paid for in one place.
-- **`gt` and `gT`.** `g` waits for the key it prefixes: `gt` is the next view and `gT` the previous one, each wrapping at its end, and `gg` is the first row, or the top of the full view. `g` followed by any other key does nothing, and that key is not acted on. `tab`, `shift+tab` and the number keys no longer move between views.
+- **`gt` and `gT`.** `g` waits for the key it prefixes: `gt` is the next view and `gT` the previous one, each wrapping at its end, and `gg` is the first row, or the top of the full view. Wherever the row is drawn and the keyboard is not held by the filter, the confirmation or the key list, the two keys move it: from a file's full view they leave it for the next or previous view. `g` followed by any other key does nothing, and that key is not acted on; a pending `g` is not shown and does not expire. `tab`, `shift+tab` and the number keys no longer move between views.
+- **Every view's footer names `gt`.** The hint is added once to whatever a view lists, ranked with the filter and after it, so on a footer too narrow for every hint the filter gives way first and stays in the key list.
 - **The panel's title is its count and its filter.** It names no view.
 
 ## Alternatives considered
@@ -50,7 +51,8 @@ Neither the design system nor the widget crate had a tab component, so every cli
 - **Harder:** moving between views is two keystrokes where it was one, and `g` alone no longer jumps to the first row.
 - **New obligation:** a key that starts with `g` goes through the one pending-`g` state both the list and the full view read; neither grows a `g` binding of its own.
 - **New obligation:** the composition check of [ADR 0010](0010-check-each-views-composition-against-its-page-state.md) reads the tab row into each view's outline, the views in order and which one is selected, so a page and a frame that disagree on it fail.
-- **Open:** the footer names `gt` on the views that have a free slot. The views whose own actions fill the footer's six slots leave it to the key list; this reopens if people do not find the keys.
+- **Harder:** the widest footer holds seven hints where it held six, so it shortens its labels sooner.
+- **Open:** the full view's footer does not name `gt`, though the keys act there; this reopens if people look for them.
 
 ## References
 

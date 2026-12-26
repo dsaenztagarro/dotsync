@@ -24,4 +24,4 @@ dotsync  ›  status                 2 push · 2 pull · 1 conflict · 1 differs
 
 
 
- j/k  move  ·   space  tick  ·   a  apply  ·   p/l  push/pull  ·   /  filter  ·   ?  keys
+ j/k  move  ·   space  tick  ·   a  apply  ·   p/l  push/pull  ·   /  filter  ·   gt  switch  ·   ?  keys

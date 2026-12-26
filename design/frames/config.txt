@@ -32,4 +32,4 @@ dotsync  ›  pull  ›  ~/Code/dotfiles/dotsync/dotsync.mbp.toml               
 │  overwritten      ~/.config/dotsync/dotsync.toml                                                                       │
 │  row 1 of 23                                                                                                           │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- j/k  move  ·   /  filter  ·   gt  switch  ·   q  quit  ·   ?  keys
+ j/k  move  ·   /  filter  ·   q  quit  ·   gt  switch  ·   ?  keys
