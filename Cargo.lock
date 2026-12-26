@@ -137,7 +137,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 [[package]]
 name = "cli-ui"
 version = "0.1.0"
-source = "git+ssh://git@github.com/dsaenztagarro/cli-ui.git?rev=1cd9ccb#1cd9ccb26aaab39a406c2cd2088842e22711ae02"
+source = "git+ssh://git@github.com/dsaenztagarro/cli-ui.git?rev=0b7228a#0b7228ac57108e35f1a61a561dc6bb7f1d026197"
 dependencies = [
  "ratatui",
  "unicode-segmentation",

@@ -1,5 +1,6 @@
 dotsync  ›  pull                                         5 added · 4 modified · 3 removed · � 1 invalid
-┌ 27 mappings · changes · MAPPINGS · config ──────────────────────────────────────────────────────────┐
+  changes 12 ▌ mappings 27   config
+┌ 27 mappings ────────────────────────────────────────────────────────────────────────────────────────┐
 │  FLAGS      SCOPE            PATH                DESTINATION                                CHANGES │
 │▌ �     � �  config           nvim                                                           2 1 1│
 │            home             .ssh                                                           1      │
@@ -41,4 +42,4 @@ dotsync  ›  pull                                         5 added · 4 modified
 
 
 
- j/k  move  ·   /  filter  ·   d  detail  ·   tab  switch  ·   q  quit  ·   ?  keys
+ j/k  move  ·   /  filter  ·   d  detail  ·   q  quit  ·   gt  switch  ·   ?  keys

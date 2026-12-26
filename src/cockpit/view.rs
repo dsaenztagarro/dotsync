@@ -1,14 +1,15 @@
 //! How the cockpit is drawn: a pure function of the app's state and the
 //! terminal's size, recomputed each frame. Every colour comes from the
 //! palette and every shared shape from `cli_ui`; the layout is the design
-//! system's, one header row, a body of bordered panels and one footer row.
+//! system's, one header row, the views as a tab row, a body of bordered
+//! panels and one footer row (ADR 0018).
 
 use cli_ui::blocking::render_blocking;
 use cli_ui::panel::render_panel_state;
 use cli_ui::search::{highlight, title_with_query};
 use cli_ui::{
-    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, bordered, caveat, footer_hints,
-    footer_slots, render_chrome, truncate,
+    Blocking, Chrome, Focus, Hint, PanelState, Recovery, Styles, Tabs, bordered, caveat,
+    footer_hints, footer_slots, render_chrome, truncate,
 };
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -34,10 +35,10 @@ use super::{MappingView, Request};
 
 /// The columns the list must leave spare for the detail to sit beside it.
 const PANE_BESIDE_SPARE: usize = 44;
-/// The terminal height under which the detail panel is not drawn.
-const PANE_FROM_ROWS: u16 = 12;
-/// The terminal height under which caveats and the column header give way.
-const TALL_FROM_ROWS: u16 = 10;
+/// The body height under which the detail panel is not drawn.
+const PANE_FROM_ROWS: u16 = 10;
+/// The body height under which caveats and the column header give way.
+const TALL_FROM_ROWS: u16 = 8;
 /// The cells the label column of a row's detail takes.
 const LABEL: usize = 9;
 
@@ -78,6 +79,22 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         _ => footer_slots(&app.hints(), area.width as usize, palette),
     };
 
+    // A read in flight and a read that failed have counted nothing.
+    let counted = !app.loading && app.failure.is_none();
+    let views: Vec<cli_ui::Tab> = app
+        .tabs
+        .iter()
+        .map(|tab| cli_ui::Tab {
+            name: tab.word(),
+            count: match tab {
+                Tab::Drift => app.snapshot.drift.as_ref().map(|drift| drift.rows.len()),
+                Tab::Changes => app.snapshot.changes.as_ref().map(Vec::len),
+                Tab::Mappings => Some(app.snapshot.mappings.len()),
+                Tab::Config => None,
+            }
+            .filter(|_| counted),
+        })
+        .collect();
     let body = render_chrome(
         frame,
         area,
@@ -86,6 +103,10 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             title: &title,
             context: Some(&app.snapshot.config_path),
             trailing: Some(trailing),
+            tabs: Some(Tabs {
+                labels: &views,
+                selected: app.tab,
+            }),
             notification: app.notification.as_ref(),
             hints,
         },
@@ -104,12 +125,12 @@ pub fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         render_describe(frame, body, app, lines, palette);
         return;
     }
-    let tall = area.height >= TALL_FROM_ROWS;
+    let tall = body.height >= TALL_FROM_ROWS;
     let pane = app.preview
         && described.is_some()
         && !app.loading
         && app.failure.is_none()
-        && area.height >= PANE_FROM_ROWS;
+        && body.height >= PANE_FROM_ROWS;
     let cols = body.width as usize;
     let spare = cols.saturating_sub(natural_width(app, palette));
     let beside = spare >= PANE_BESIDE_SPARE;
@@ -341,34 +362,6 @@ fn header_marks(app: &App, palette: &Palette) -> Vec<Span<'static>> {
     spans
 }
 
-/// The panel's meta: the views as peers, the one shown in capitals. It
-/// follows the title on the border row, in secondary text, and gives way
-/// whole when the row cannot hold it.
-fn draw_meta(frame: &mut Frame, area: Rect, title: &str, app: &App, palette: &Palette) {
-    if !draw_title_meta(frame, area, title, &views_meta(app, false), palette.muted()) {
-        draw_title_meta(frame, area, title, &views_meta(app, true), palette.muted());
-    }
-}
-
-/// The views as peers, the one shown in capitals.
-fn views_meta(app: &App, initials: bool) -> String {
-    let words: Vec<String> = app
-        .tabs
-        .iter()
-        .enumerate()
-        .map(|(at, tab)| {
-            if at == app.tab {
-                tab.word().to_uppercase()
-            } else if initials {
-                tab.word().chars().take(1).collect()
-            } else {
-                tab.word().to_string()
-            }
-        })
-        .collect();
-    words.join(" · ")
-}
-
 /// What follows a panel's name on its title row, after the separator.
 pub(super) fn draw_title_meta(
     frame: &mut Frame,
@@ -376,11 +369,11 @@ pub(super) fn draw_title_meta(
     title: &str,
     meta: &str,
     style: Style,
-) -> bool {
+) {
     let meta = format!("· {meta} ");
     let lead = 1 + width(title) + 2;
     if lead + width(&meta) + 1 > area.width as usize || area.height == 0 {
-        return false;
+        return;
     }
     frame.render_widget(
         Paragraph::new(Line::styled(meta.clone(), style)),
@@ -391,7 +384,6 @@ pub(super) fn draw_title_meta(
             height: 1,
         },
     );
-    true
 }
 
 fn shown_caveats(app: &App, tall: bool) -> Vec<String> {
@@ -441,8 +433,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
     };
     let overlaid = !matches!(app.mode, Mode::List);
     let focus = if overlaid { Focus::Idle } else { Focus::Held };
-    let title = title_with_query(&base, &app.search);
-    let block = panel(title.clone(), focus, palette);
+    let block = panel(title_with_query(&base, &app.search), focus, palette);
 
     // The count slot never lies: a read in flight and a read that failed
     // have counted nothing, so neither shows a number or the rows of the
@@ -464,8 +455,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
         })
     };
     if let Some((slot, style, state)) = outcome {
-        // The name alone is the title; the outcome is its meta, which never
-        // gives way to the views.
+        // The name alone is the title; the outcome is its meta.
         let name = app.current().word();
         render_panel_state(frame, area, panel(name, focus, palette), &state, palette);
         draw_title_meta(frame, area, name, &slot, style);
@@ -478,14 +468,12 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
             hint: Some(empty_hint(app)),
         };
         render_panel_state(frame, area, block, &state, palette);
-        draw_meta(frame, area, &title, app, palette);
         return;
     }
 
     let inner = block.inner(area);
     let cursor = app.cursor();
     frame.render_widget(block, area);
-    draw_meta(frame, area, &title, app, palette);
 
     let mut top = inner.y;
     let mut take_row = |lines: Vec<Line<'static>>, frame: &mut Frame| {
@@ -1505,9 +1493,9 @@ fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
     lines.extend([
         key("j/k", "move"),
         key("pgup pgdn", "page"),
-        key("g G", "first, last row"),
+        key("gg G", "first, last row"),
         key("/", "filter"),
-        key("tab", "switch view"),
+        key("gt gT", "next, previous view"),
         key("d", "detail panel"),
         key("enter", "open the row"),
         key("J/K", "next, previous file in the full view"),
@@ -1654,6 +1642,7 @@ pub fn render_blocking_error(frame: &mut Frame, error: &ConfigError, palette: &P
             title: "setup",
             context: None,
             trailing: None,
+            tabs: None,
             notification: None,
             hints: footer_slots(
                 &[Hint::fixed("q", "quit")],
@@ -1704,31 +1693,219 @@ mod tests {
         (world, app)
     }
 
+    /// The row under the header, where the views are named.
+    fn tab_row(app: &mut App, width: u16) -> String {
+        draw(app, &Palette::plain(), width, 20)[1].clone()
+    }
+
+    /// The text of the row the selection bar is on, inside the list.
+    fn selected_row(app: &mut App) -> String {
+        draw(app, &Palette::plain(), 100, 20)
+            .into_iter()
+            .find_map(|line| {
+                let row = line.strip_prefix("┃ ▌ ")?.split('┃').next()?;
+                Some(row.trim_end().to_string())
+            })
+            .expect("a row is selected")
+    }
+
     #[test]
-    fn the_frame_is_one_header_row_a_bordered_body_and_one_footer_row() {
+    fn the_frame_is_one_header_row_the_tab_row_a_bordered_body_and_one_footer_row() {
         let (_world, mut app) = pending_push();
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(lines[0].starts_with("dotsync  ›  push"), "{}", lines[0]);
         assert!(lines[0].ends_with("1 added · 1 modified"), "{}", lines[0]);
-        assert!(lines[1].starts_with('┏'), "{}", lines[1]);
+        assert_eq!(lines[1], "▌ changes 2   mappings 1   config");
+        assert!(lines[2].starts_with('┏'), "{}", lines[2]);
         assert!(lines[19].starts_with("  j/k   move    "), "{}", lines[19]);
         assert!(lines[19].contains("   ?    keys"), "{}", lines[19]);
     }
 
     #[test]
-    fn the_panel_title_counts_its_rows_and_names_the_views_with_the_shown_one_in_capitals() {
+    fn gt_moves_to_the_next_view_and_wraps_after_the_last() {
         let (_world, mut app) = pending_push();
-        let text = screen(&mut app, 100, 20);
-        assert!(
-            text.contains(" 2 changes · CHANGES · mappings · config "),
-            "{text}"
+        assert_eq!(tab_row(&mut app, 100), "▌ changes 2   mappings 1   config");
+        press(&mut app, "gt");
+        assert_eq!(tab_row(&mut app, 100), "  changes 2 ▌ mappings 1   config");
+        press(&mut app, "gt");
+        assert_eq!(tab_row(&mut app, 100), "  changes 2   mappings 1 ▌ config");
+        press(&mut app, "gt");
+        assert_eq!(tab_row(&mut app, 100), "▌ changes 2   mappings 1   config");
+    }
+
+    #[test]
+    fn g_capital_t_moves_to_the_previous_view_and_wraps_before_the_first() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut app) = world.app("status");
+        assert_eq!(tab_row(&mut app, 100), "▌ drift 1   mappings 1   config");
+        press(&mut app, "gT");
+        assert_eq!(tab_row(&mut app, 100), "  drift 1   mappings 1 ▌ config");
+        press(&mut app, "gT");
+        assert_eq!(tab_row(&mut app, 100), "  drift 1 ▌ mappings 1   config");
+        press(&mut app, "gT");
+        assert_eq!(tab_row(&mut app, 100), "▌ drift 1   mappings 1   config");
+    }
+
+    #[test]
+    fn gg_jumps_to_the_first_row_and_g_alone_moves_nothing() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "G");
+        assert!(selected_row(&mut app).ends_with("/mirror/c"));
+        press(&mut app, "g");
+        assert!(selected_row(&mut app).ends_with("/mirror/c"));
+        press(&mut app, "g");
+        assert!(selected_row(&mut app).ends_with("/mirror/a"));
+    }
+
+    #[test]
+    fn g_followed_by_any_other_key_does_nothing_and_is_forgotten() {
+        let world = World::new();
+        for name in ["a", "b", "c"] {
+            world.write(&format!("local/{name}"), name);
+        }
+        let (_, mut app) = world.app("push");
+        press(&mut app, "jgj");
+        assert!(selected_row(&mut app).ends_with("/mirror/b"));
+        press(&mut app, "t");
+        assert_eq!(tab_row(&mut app, 100), "▌ changes 3   mappings 1   config");
+        press(&mut app, "gqg");
+        assert!(selected_row(&mut app).ends_with("/mirror/b"));
+    }
+
+    #[test]
+    fn gg_in_the_full_view_scrolls_to_its_top_and_g_alone_scrolls_nothing() {
+        let world = World::new();
+        let lines: Vec<String> = (0..80).map(|n| format!("line {n}")).collect();
+        world.write("local/long", &lines.join("\n"));
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\nG");
+        let bottom = screen(&mut app, 100, 20);
+        assert!(bottom.contains("+line 79"), "{bottom}");
+        press(&mut app, "g");
+        assert_eq!(screen(&mut app, 100, 20), bottom);
+        press(&mut app, "g");
+        let top = screen(&mut app, 100, 20);
+        assert!(top.contains("line 1–"), "{top}");
+    }
+
+    #[test]
+    fn gt_in_the_full_view_leaves_it_for_the_next_view() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "\ngt");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert_eq!(lines[1], "  changes 2 ▌ mappings 1   config");
+        assert!(lines[2].starts_with("┏ 1 mapping ━━"), "{}", lines[2]);
+        press(&mut app, "\ngT");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert_eq!(lines[1], "▌ changes 2   mappings 1   config");
+        assert!(lines[2].starts_with("┏ 2 changes ━━"), "{}", lines[2]);
+    }
+
+    #[test]
+    fn tab_shift_tab_and_digits_leave_the_view_where_it_is() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (_world, mut app) = pending_push();
+        press(&mut app, "gt");
+        let keys = [
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        ];
+        for key in keys {
+            app.on_key(key);
+            assert_eq!(
+                tab_row(&mut app, 100),
+                "  changes 2 ▌ mappings 1   config",
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_footer_and_the_keys_list_name_gt_for_moving_between_views() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        for command in ["status", "push"] {
+            let (_, mut app) = world.app(command);
+            let lines = draw(&mut app, &Palette::plain(), 100, 40);
+            assert!(lines[39].contains("  gt    "), "{}", lines[39]);
+            assert!(!lines[39].contains("tab"), "{}", lines[39]);
+            press(&mut app, "?");
+            let keys = screen(&mut app, 100, 40);
+            assert!(keys.contains("gt gT      next, previous view"), "{keys}");
+            assert!(keys.contains("gg G       first, last row"), "{keys}");
+            assert!(!keys.contains("tab "), "{keys}");
+        }
+    }
+
+    #[test]
+    fn a_footer_too_narrow_for_every_hint_keeps_gt_and_lets_the_filter_go_first() {
+        let world = World::new();
+        world.write("local/mine", "x");
+        let (_, mut app) = world.app("status");
+        assert_eq!(
+            draw(&mut app, &Palette::plain(), 48, 20)[19],
+            "  j/k      _       a      p/l     gt       ?"
         );
-        press(&mut app, "\t");
-        let text = screen(&mut app, 100, 20);
+    }
+
+    #[test]
+    fn the_panel_title_carries_its_count_and_filter_and_no_view_names() {
+        let (_world, mut app) = pending_push();
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(lines[2].starts_with("┏ 2 changes ━━"), "{}", lines[2]);
+        press(&mut app, "/zsh\n");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
-            text.contains(" 1 mapping · changes · MAPPINGS · config "),
-            "{text}"
+            lines[2].starts_with("┏ 1/2 changes · /zsh ━━"),
+            "{}",
+            lines[2]
         );
+        press(&mut app, "\x1bgt");
+        let lines = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(lines[2].starts_with("┏ 1 mapping ━━"), "{}", lines[2]);
+    }
+
+    #[test]
+    fn the_tab_row_counts_nothing_while_a_read_is_in_flight_or_has_failed() {
+        let (_world, mut app) = pending_push();
+        app.loading = true;
+        assert_eq!(tab_row(&mut app, 100), "▌ changes   mappings   config");
+        app.fail("mirror: Permission denied");
+        assert_eq!(tab_row(&mut app, 100), "▌ changes   mappings   config");
+    }
+
+    #[test]
+    fn at_the_floor_the_tab_row_keeps_the_selected_view_whole_and_no_row_is_clipped() {
+        let world = World::new();
+        for at in 0..120 {
+            world.write(&format!("local/file{at:03}"), "x");
+        }
+        let (_, mut app) = world.app("push");
+        assert_eq!(tab_row(&mut app, 40), "▌ changes 120   mappings 1   config");
+        press(&mut app, "gt");
+        assert_eq!(tab_row(&mut app, 34), "  changes ▌ mappings   config");
+        assert_eq!(tab_row(&mut app, 24), "  c ▌ mappings   c");
+        assert!(
+            draw(&mut app, &Palette::plain(), 40, 12)
+                .iter()
+                .all(|line| width(line) <= 40)
+        );
+    }
+
+    #[test]
+    fn the_tab_row_is_drawn_in_the_full_view_and_over_a_failed_apply() {
+        let (_world, mut app) = pending_push();
+        press(&mut app, "\n");
+        assert_eq!(tab_row(&mut app, 100), "▌ changes 2   mappings 1   config");
+        app.mode = Mode::Done(Applied::default());
+        assert_eq!(tab_row(&mut app, 100), "▌ changes 2   mappings 1   config");
     }
 
     #[test]
@@ -1761,7 +1938,7 @@ mod tests {
         let (_world, mut app) = pending_push();
         press(&mut app, "j");
         let wide = draw(&mut app, &Palette::plain(), 140, 20);
-        assert!(wide[1].contains("2 changes") && wide[1].contains("detail · d closes"));
+        assert!(wide[2].contains("2 changes") && wide[2].contains("detail · d closes"));
         let short = screen(&mut app, 80, 10);
         assert!(!short.contains("d closes"), "{short}");
         assert!(short.contains("2 changes"), "{short}");
@@ -1771,7 +1948,7 @@ mod tests {
     fn the_detail_goes_beside_only_with_columns_to_spare_and_hugs_its_rows_there() {
         let (_world, mut app) = pending_push();
         let wide = draw(&mut app, &Palette::plain(), 140, 30);
-        assert!(wide[1].contains("detail · d closes"), "{}", wide[1]);
+        assert!(wide[2].contains("detail · d closes"), "{}", wide[2]);
         let closed = wide
             .iter()
             .position(|line| line.ends_with('┘'))
@@ -1780,7 +1957,7 @@ mod tests {
         assert!(wide[28].starts_with('┗'), "{}", wide[28]);
 
         let narrow = draw(&mut app, &Palette::plain(), 70, 30);
-        assert!(!narrow[1].contains("detail"), "{}", narrow[1]);
+        assert!(!narrow[2].contains("detail"), "{}", narrow[2]);
         assert!(narrow.iter().any(|line| line.starts_with("┌ detail")));
     }
 
@@ -1840,7 +2017,7 @@ mod tests {
         };
 
         for (cols, rows) in [(80, 30), (200, 40)] {
-            press(&mut app, "g");
+            press(&mut app, "gg");
             let on_short = draw(&mut app, &Palette::plain(), cols, rows);
             press(&mut app, "G");
             let on_long = draw(&mut app, &Palette::plain(), cols, rows);
@@ -1853,7 +2030,7 @@ mod tests {
                 assert!(list_ends(&on_long) > 12, "{on_long:#?}");
             } else {
                 let edge = |lines: &[String]| {
-                    let cells: Vec<char> = lines[2].chars().collect();
+                    let cells: Vec<char> = lines[3].chars().collect();
                     cells
                         .iter()
                         .rposition(|&c| c == '┃')
@@ -1885,7 +2062,7 @@ mod tests {
         let lines = draw(&mut app, &Palette::plain(), 80, 11);
         assert!(lines[8].contains("  row 3 of 30"), "{}", lines[8]);
         assert!(lines[9].starts_with('┗'), "{}", lines[9]);
-        assert!(lines[7].contains("file05"), "{}", lines[7]);
+        assert!(lines[7].contains("file04"), "{}", lines[7]);
     }
 
     #[test]
@@ -1899,9 +2076,9 @@ mod tests {
             lines[0]
         );
         assert!(
-            lines[1].starts_with("┏ [-] 2 of 2 · esc back "),
+            lines[2].starts_with("┏ [-] 2 of 2 · esc back "),
             "{}",
-            lines[1]
+            lines[2]
         );
         assert!(!lines.join("\n").contains("2 changes"));
         assert!(lines[19].contains("  esc   back"), "{}", lines[19]);
@@ -1913,16 +2090,16 @@ mod tests {
         press(&mut app, "\n");
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
-            lines[1].starts_with("┏ [-] 1 of 2 · esc back "),
+            lines[2].starts_with("┏ [-] 1 of 2 · esc back "),
             "{}",
-            lines[1]
+            lines[2]
         );
         press(&mut app, " K");
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
-            lines[1].starts_with("┏ [x] 1 of 2 · esc back "),
+            lines[2].starts_with("┏ [x] 1 of 2 · esc back "),
             "{}",
-            lines[1]
+            lines[2]
         );
     }
 
@@ -1939,7 +2116,7 @@ mod tests {
             changes.contains("space      in the full view, tick it"),
             "{changes}"
         );
-        press(&mut app, "\x1b\t?");
+        press(&mut app, "\x1bgt?");
         let mappings = screen(&mut app, 100, 40);
         assert!(
             mappings.contains("J/K        next, previous file"),
@@ -2147,7 +2324,7 @@ mod tests {
         session.config =
             crate::config::Config::load(&world.at("dotsync.toml"), Direction::Push, &env).unwrap();
         let mut app = App::new(session.snapshot(false).unwrap());
-        press(&mut app, "\t");
+        press(&mut app, "gt");
         let text = screen(&mut app, 100, 20);
         assert!(text.contains("SCOPE   PATH"), "{text}");
         assert!(text.contains("!   config  nvim"), "{text}");
@@ -2168,7 +2345,7 @@ mod tests {
             "a long path is cut in its middle"
         );
         assert_eq!(
-            lines[11], "  j/k      _       a       /       ?",
+            lines[11], "  j/k      _       a      gt       ?",
             "every hint is its key alone"
         );
         assert!(lines.iter().all(|line| width(line) <= 40));
@@ -2194,11 +2371,30 @@ mod tests {
             .push("the mirror is 3 commits behind origin/main — pull the repository first".into());
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(
-            lines[2].contains("! the mirror is 3 commits behind origin/main"),
+            lines[3].contains("! the mirror is 3 commits behind origin/main"),
             "{}",
-            lines[2]
+            lines[3]
         );
-        assert!(lines[3].contains("[-] +"), "{}", lines[3]);
+        assert!(lines[4].contains("[-] +"), "{}", lines[4]);
+    }
+
+    #[test]
+    fn a_terminal_too_short_for_both_keeps_the_tab_row_and_drops_the_caveats() {
+        let (_world, mut app) = pending_push();
+        app.snapshot
+            .caveats
+            .push("the mirror is 3 commits behind origin/main".into());
+        let roomy = draw(&mut app, &Palette::plain(), 100, 11);
+        assert_eq!(roomy[1], "▌ changes 2   mappings 1   config");
+        assert!(
+            roomy[3].contains("! the mirror is 3 commits"),
+            "{}",
+            roomy[3]
+        );
+        let short = draw(&mut app, &Palette::plain(), 100, 10);
+        assert_eq!(short[1], "▌ changes 2   mappings 1   config");
+        assert!(!short.join("\n").contains("the mirror is"), "{short:#?}");
+        assert!(short[3].contains("[-] +"), "{}", short[3]);
     }
 
     #[test]
@@ -2210,8 +2406,8 @@ mod tests {
             .draw(|frame| render(frame, &mut app, &palette))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        let selected = &buffer[(8, 2)];
-        let other = &buffer[(8, 3)];
+        let selected = &buffer[(8, 3)];
+        let other = &buffer[(8, 4)];
         assert_eq!(selected.bg, cli_ui::Theme::accent_dim(&palette));
         assert_eq!(
             other.fg,
@@ -2262,25 +2458,6 @@ mod tests {
     }
 
     #[test]
-    fn the_views_follow_the_title_as_its_meta_and_shorten_to_initials_before_they_drop() {
-        let (_world, mut app) = pending_push();
-        let wide = draw(&mut app, &Palette::plain(), 100, 20);
-        assert!(
-            wide[1].starts_with("┏ 2 changes · CHANGES · mappings · config ━"),
-            "{}",
-            wide[1]
-        );
-        let narrow = draw(&mut app, &Palette::plain(), 40, 12);
-        assert!(
-            narrow[1].starts_with("┏ 2 changes · CHANGES · m · c ━"),
-            "{}",
-            narrow[1]
-        );
-        let floor = draw(&mut app, &Palette::plain(), 24, 12);
-        assert!(floor[1].starts_with("┏ 2 changes ━"), "{}", floor[1]);
-    }
-
-    #[test]
     fn a_list_behind_an_overlay_keeps_its_marker_and_weight_without_the_fill() {
         let (_world, mut app) = pending_push();
         let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
@@ -2290,8 +2467,8 @@ mod tests {
             .draw(|frame| render(frame, &mut app, &palette))
             .unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(2, 2)].symbol(), "▌");
-        let cell = &buffer[(5, 2)];
+        assert_eq!(buffer[(2, 3)].symbol(), "▌");
+        let cell = &buffer[(5, 3)];
         assert_ne!(cell.bg, cli_ui::Theme::accent_dim(&palette));
         assert!(cell.modifier.contains(Modifier::BOLD));
     }
@@ -2300,19 +2477,19 @@ mod tests {
     fn a_tables_header_is_uppercase_in_the_accent_and_bold() {
         let (_world, mut app) = pending_push();
         let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
-        press(&mut app, "\t");
+        press(&mut app, "gt");
         let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
         terminal
             .draw(|frame| render(frame, &mut app, &palette))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let header: String = (1..40)
-            .map(|x| buffer[(x, 2)].symbol().to_string())
+            .map(|x| buffer[(x, 3)].symbol().to_string())
             .collect();
         assert!(header.contains("SOURCE"), "{header}");
         let at = 1 + header.find("SOURCE").unwrap() as u16;
-        assert!(buffer[(at, 2)].modifier.contains(Modifier::BOLD));
-        assert_eq!(buffer[(at, 2)].fg, cli_ui::Theme::accent(&palette));
+        assert!(buffer[(at, 3)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(at, 3)].fg, cli_ui::Theme::accent(&palette));
     }
 
     #[test]
@@ -2322,7 +2499,7 @@ mod tests {
         let lines = draw(&mut app, &Palette::plain(), 100, 20);
         assert!(lines[19].contains(" >  keep"));
         assert!(lines[19].contains("esc") && lines[19].contains("clear"));
-        assert!(lines[1].contains("· /z▊"), "{}", lines[1]);
+        assert!(lines[2].contains("· /z▊"), "{}", lines[2]);
     }
 
     #[test]
@@ -2450,11 +2627,11 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer();
         let row: String = (0..40)
-            .map(|x| buffer[(x, 1)].symbol().to_string())
+            .map(|x| buffer[(x, 2)].symbol().to_string())
             .collect();
         assert!(row.starts_with("┏ changes · x count unknown ━"), "{row}");
-        assert_eq!(buffer[(2, 1)].fg, cli_ui::Theme::accent(&palette));
-        assert_eq!(buffer[(12, 1)].fg, cli_ui::Theme::error(&palette));
+        assert_eq!(buffer[(2, 2)].fg, cli_ui::Theme::accent(&palette));
+        assert_eq!(buffer[(12, 2)].fg, cli_ui::Theme::error(&palette));
     }
 
     #[test]
@@ -2464,14 +2641,14 @@ mod tests {
         assert_eq!(
             [
                 at(&mut app, 100),
-                at(&mut app, 70),
+                at(&mut app, 72),
                 at(&mut app, 40),
                 at(&mut app, 30)
             ],
             [
-                "  j/k   move       _    tick       a    apply      /    filter     ?    keys",
-                "  j/k   move   _    tick   a    do     /    find   ?    keys",
-                "  j/k      _       a       /       ?",
+                "  j/k   move       _    tick       a    apply      /    filter    gt    switch     ?    keys",
+                "  j/k   move   _    tick   a    do     /    find  gt    view   ?    keys",
+                "  j/k      _       a      gt       ?",
                 "  j/k      a       ?",
             ]
         );
@@ -2479,8 +2656,8 @@ mod tests {
 
     // Composition parity with the design pages. A page state and a frame
     // drawn at the same size are each reduced to an outline: the header,
-    // each panel with its title, what the panel holds in order, and the
-    // footer's keys. Colour, spacing and the sample's own words are not in
+    // the tab row's views with the selected one marked, each panel with its
+    // title, what the panel holds in order, and the footer's keys. Colour, spacing and the sample's own words are not in
     // it. The page grids under design/frames are vendored by `make design`.
 
     fn outline(lines: &[String]) -> Vec<String> {
@@ -2548,6 +2725,12 @@ mod tests {
                 if out.last() != Some(&entry) || entry != "rows" {
                     out.push(entry);
                 }
+            } else if at == 1 {
+                let views: Vec<&str> = line
+                    .split_whitespace()
+                    .filter(|word| !word.chars().all(|c| c.is_ascii_digit()))
+                    .collect();
+                out.push(format!("tabs {}", views.join(" ")));
             } else if at == last {
                 let keys: Vec<&str> = line
                     .split_whitespace()
@@ -2577,7 +2760,7 @@ mod tests {
     /// The page's grid and the size it was drawn at.
     fn page(grid: &str) -> (Vec<String>, u16, u16) {
         let lines: Vec<String> = grid.lines().map(str::to_string).collect();
-        let cols = lines[1].chars().count() as u16;
+        let cols = lines[2].chars().count() as u16;
         (lines.clone(), cols, lines.len() as u16)
     }
 
@@ -2688,7 +2871,7 @@ mod tests {
             ),
         );
         let mut app = App::new(session.snapshot(false).unwrap());
-        press(&mut app, "\t");
+        press(&mut app, "gt");
         assert_composed_as_the_page(&mut app, include_str!("../../design/frames/mappings.txt"));
     }
 
@@ -2708,7 +2891,7 @@ mod tests {
         }
         let session = world.configured("pull", &more);
         let mut app = App::new(session.snapshot(false).unwrap());
-        press(&mut app, "\t\t");
+        press(&mut app, "gtgt");
         assert_composed_as_the_page(&mut app, include_str!("../../design/frames/config.txt"));
     }
 
@@ -2716,14 +2899,16 @@ mod tests {
     fn the_composition_check_ignores_colour_padding_and_the_glyph_set() {
         let tight = vec![
             "dotsync  ›  pull".to_string(),
-            "┌ 2 changes · CHANGES ─┐".to_string(),
+            "▌ changes 2 mappings 1".to_string(),
+            "┌ 2 changes ─┐".to_string(),
             "│▌ [ ] + a│".to_string(),
             "└──┘".to_string(),
             " j/k  move  ·   ⎵  tick  ·   ?  keys".to_string(),
         ];
         let loose = vec![
             "dotsync  ›  push        1 added".to_string(),
-            "┏ 14 changes · CHANGES ━━━━━━━┓".to_string(),
+            "▌ changes 14   mappings".to_string(),
+            "┏ 14 changes ━━━━━━━┓".to_string(),
             "┃ ▌ [ ] ~ b            ┃".to_string(),
             "┃   [ ] ~ c            ┃".to_string(),
             "┗━━━━━━━━━┛".to_string(),

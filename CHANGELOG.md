@@ -16,6 +16,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Changed
 
+- **Breaking: the cockpit's views are a tab row, moved through with `gt` and `gT`.** The views were muted words in the main panel's title, the selected one in capitals, and they left a narrow title first. They are now a row of their own under the header, each with its count, the selected one carrying the selection bar; too wide, the row drops its counts and then shortens the other views to their initials. `gt` is the next view and `gT` the previous one, wrapping, from the list and from a file's full view, every view's footer names the key, and `gg` jumps to the first row where `g` alone did. `tab`, `shift+tab` and the number keys no longer move between views, and the panel's title is its count and its filter ([ADR 0018](docs/architecture/decisions/0018-the-views-are-a-tab-row-moved-through-with-gt-and-gT.md)).
+
 - **Breaking: `dotsync` with no command runs `status`.** It printed usage. It takes `status`'s flags, opens the cockpit at a terminal and prints `status`'s plain lines into a pipe. A flag ahead of a verb is refused as a usage error, so `dotsync --fetch pull` is written `dotsync pull --fetch` ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
 
 - **`drift` and `watch` report a configuration they cannot load as the other verbs do:** the labelled block at a terminal, the plain line elsewhere. They printed the plain line everywhere.

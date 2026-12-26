@@ -30,7 +30,7 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 |-----|-------|--------|
 | [0001](0001-record-decisions-as-adrs.md) | Record architecture decisions as ADRs | Accepted |
 | [0002](0002-rewrite-in-go-as-a-single-binary.md) | Rewrite dotsync in Go as a single binary | Superseded by 0006 |
-| [0003](0003-interactive-tui-as-an-additive-tty-only-layer.md) | The interactive TUI is an additive, TTY-only, read-only layer | Superseded by 0007 |
+| [0003](0003-interactive-tui-as-an-additive-tty-only-layer.md) | The interactive TUI is an additive, TTY-only, read-only layer | Superseded by 0007; how its tabs are named and moved through superseded by 0018 |
 | [0004](0004-resolve-the-layout-per-frame-from-content-and-viewport.md) | Resolve the cockpit's layout per frame from content and viewport | Accepted; its panel sizing superseded by 0012 |
 | [0005](0005-show-mappings-by-scope-not-by-repeated-root.md) | Show mappings by scope, not by repeated root | Accepted |
 | [0006](0006-port-to-rust-on-the-shared-terminal-widgets.md) | Port dotsync to Rust, on the terminal widgets every client shares | Accepted |
@@ -44,3 +44,4 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0014](0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md) | The release binary is built and gated on an Apple Silicon Mac | Accepted |
 | [0015](0015-a-run-applies-its-rows-and-nothing-else-writes.md) | A run applies its rows, and nothing else writes | Accepted |
 | [0016](0016-no-command-is-status-and-the-surface-names-nothing-twice.md) | No command is `status`, and the surface names nothing twice | Accepted |
+| [0018](0018-the-views-are-a-tab-row-moved-through-with-gt-and-gT.md) | The views are a tab row, moved through with `gt` and `gT` | Accepted |

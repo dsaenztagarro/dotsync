@@ -1,5 +1,6 @@
 dotsync  ›  pull  ›  ~/Code/dotfiles/dotsync/dotsync.mbp.toml               5 added · 4 modified · 3 removed · � 1 invalid
-┌ 23 settings · changes · mappings · CONFIG ─────────────────────────────────────────────────────────────────────────────┐
+  changes 12   mappings 27 ▌ config
+┌ 23 settings ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │  OPTIONS                                                                                                               │
 │▌ command          pull                                                                                                 │
 │  direction        PULL                                                                                                 │
@@ -31,4 +32,4 @@ dotsync  ›  pull  ›  ~/Code/dotfiles/dotsync/dotsync.mbp.toml               
 │  overwritten      ~/.config/dotsync/dotsync.toml                                                                       │
 │  row 1 of 23                                                                                                           │
 └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- j/k  move  ·   /  filter  ·   tab  switch  ·   q  quit  ·   ?  keys
+ j/k  move  ·   /  filter  ·   q  quit  ·   gt  switch  ·   ?  keys
