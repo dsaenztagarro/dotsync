@@ -1454,3 +1454,22 @@ fn status_takes_only_the_flags_it_reads() {
         );
     }
 }
+
+#[test]
+fn an_ignored_file_an_earlier_pull_recorded_is_never_removed_as_an_orphan() {
+    let config = |entries: &str, ignore: &str| {
+        format!(
+            "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [{entries}]\nignore = [{ignore}]\n"
+        )
+    };
+    let world = World::new(&config("\"git\", \"mac\"", ""));
+    for file in ["git/config", "git/private", "mac/m"] {
+        world.write(&format!("mirror/{file}"), "1");
+    }
+    world.run(&["pull", "--apply", "--yes"]);
+    world.write("dotsync.toml", &config("\"mac\"", "\"git/private\""));
+    world.write("mirror/mac/m", "22");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert!(!world.exists("home/git/config"));
+    assert!(world.exists("home/git/private"));
+}

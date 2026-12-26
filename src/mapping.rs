@@ -208,13 +208,7 @@ impl Mapping {
         // `force` would remove a source that its destination holds.
         let nested =
             |a: &str, b: &str| paths::is_parent_or_same(a, b) || paths::is_parent_or_same(b, a);
-        let real = |path: &str| {
-            fs::canonicalize(path).map_or_else(
-                |_| path.to_string(),
-                |real| real.to_string_lossy().into_owned(),
-            )
-        };
-        let (src, dest) = (real(&self.src), real(&self.dest));
+        let (src, dest) = (real_path(&self.src), real_path(&self.dest));
         if nested(&self.src, &self.dest) || (src != dest && nested(&src, &dest)) {
             return Some(Invalidity::PathsNested);
         }
@@ -225,8 +219,8 @@ impl Mapping {
             // A file going into a folder that is there founds nothing, and a
             // home folder kept in git is not the mirror's repository.
             let founds_nothing = is_file(&self.src) && is_dir(&paths::dir_name(&self.dest));
-            let cloned = repo::nearest_holding_git(&self.dest)
-                .is_some_and(|holder| self.env.home() != Some(holder));
+            let cloned = repo::nearest_holding_git(&dest)
+                .is_some_and(|holder| self.env.home().map(|home| real_path(&home)) != Some(holder));
             let refused = self.attrs.to_mirror && !founds_nothing && !cloned;
             return refused.then_some(Invalidity::MirrorMissing);
         }
@@ -320,6 +314,22 @@ impl Mapping {
             &self.env,
         )
     }
+}
+
+/// `path` with every link in it resolved, down to the last folder that is
+/// there; what does not exist yet follows as written.
+fn real_path(path: &str) -> String {
+    let path = Path::new(path);
+    path.ancestors()
+        .find_map(|above| {
+            let real = fs::canonicalize(above).ok()?;
+            let rest = path.strip_prefix(above).ok()?;
+            Some(paths::join(
+                &real.to_string_lossy(),
+                &rest.to_string_lossy(),
+            ))
+        })
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 /// Whether a filter `entry`, a path or a glob, takes in `path`.
@@ -467,6 +477,21 @@ mod tests {
         );
         fs::create_dir_all(tree.path("dotfiles/.git")).unwrap();
         assert_eq!(invalidity("dotfiles/config/nvim", true), None, "cloned");
+        fs::create_dir_all(tree.path("dotfiles/mac")).unwrap();
+        std::os::unix::fs::symlink(tree.path("dotfiles/mac"), tree.path("dot")).unwrap();
+        assert_eq!(invalidity("dot/nvim", true), None, "a link into the clone");
+        let home = tree.env().home().unwrap();
+        fs::create_dir_all(format!("{home}/.git")).unwrap();
+        let in_home = Mapping::new(
+            Attributes {
+                src: tree.path("src"),
+                dest: format!("{home}/other/nvim"),
+                to_mirror: true,
+                ..Attributes::default()
+            },
+            &tree.env(),
+        );
+        assert_eq!(in_home.invalidity(), missing, "a home folder kept in git");
     }
 
     #[test]

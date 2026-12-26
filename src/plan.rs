@@ -133,11 +133,12 @@ impl Plan {
             for file in manifest.orphans(&dest_files_matching(mapping)) {
                 let path = paths::join(mapping.dest(), &file);
                 // Mappings can share a manifest, and a file can move from one
-                // mapping to another: it is left behind by all or by none.
+                // mapping to another: it is left behind by all or by none. An
+                // older manifest can also list what `ignore` keeps out.
                 let selected = |other: &Mapping| {
                     paths::is_parent_or_same(other.dest(), &path) && other.include(&path)
                 };
-                if !self.mappings.iter().any(selected) {
+                if !mapping.ignore(&path) && !self.mappings.iter().any(selected) {
                     orphans.push(Orphan { path, mapping: at });
                 }
             }
