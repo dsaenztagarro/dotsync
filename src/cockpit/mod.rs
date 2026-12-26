@@ -230,7 +230,7 @@ impl Session {
         let (plan, changes, found, repos) = if self.compares_both_ways() {
             let state = SyncState::load(&config.state_path());
             let found = drift::read(config, &state, fetch)?;
-            caveats.extend(found.repo_caveats());
+            caveats.extend(found.caveats());
             let repos = found.repos.clone();
             (
                 Plan::undiffed(mappings.clone(), self.direction),

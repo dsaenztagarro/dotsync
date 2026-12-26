@@ -2,7 +2,7 @@
 
 `push` and `pull` preview by default: no file is written until you pass `--apply` (`-a`), or confirm an apply in the [cockpit](cockpit.md).
 `watch` copies changes as they happen, with no preview.
-A destination folder that does not exist yet is created by the apply, and the preview lists what goes in it.
+A destination folder that does not exist yet is created by the apply, and the preview lists what goes in it. A push creates one only inside a folder or a git repository that is there, so clone your dotfiles first.
 
 ## Commands
 

@@ -464,6 +464,7 @@ fn a_missing_destination_is_listed_by_a_preview_and_created_by_an_apply_either_w
         "[[sync.mappings]]\nlocal = \"$ROOT/local/a/dir\"\nremote = \"$ROOT/mirror/a/dir\"\nforce = true\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/local/b/file\"\nremote = \"$ROOT/mirror/b/file\"\n",
     );
+    fs::create_dir_all(world.at(".git")).unwrap();
     for (from, to, verb) in [("mirror", "local", "pull"), ("local", "mirror", "push")] {
         for side in ["local", "mirror"] {
             fs::remove_dir_all(world.at(side)).unwrap();
@@ -1304,4 +1305,60 @@ fn force_keeps_a_file_whose_name_a_pipe_holds_on_the_other_side() {
     world.write("mirror/p", "kept");
     world.stdout_in_time(&["push", "--apply", "--yes"]);
     assert_eq!(world.read("mirror/p"), "kept");
+}
+
+#[test]
+fn a_push_never_founds_the_repository_the_mirror_is_and_says_what_to_do() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles/config/nvim\"\n",
+    );
+    world.write("local/f", "x");
+    let out = world.stdout(&["push", "--apply", "--yes"]);
+    assert!(
+        out.contains("the mirror is not there · fix: clone its repository, or create the folder"),
+        "{out}"
+    );
+    assert!(!world.exists("dotfiles"));
+    let drift = world.stdout(&["drift", "--json"]);
+    assert!(drift.contains("the mirror is not there"), "{drift}");
+
+    fs::create_dir_all(world.at("dotfiles/.git")).unwrap();
+    world.run(&["push", "--apply", "--yes"]);
+    assert_eq!(world.read("dotfiles/config/nvim/f"), "x");
+}
+
+#[test]
+fn a_pull_creates_every_folder_a_new_machine_lacks() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/new/config/nvim\"\nremote = \"$ROOT/mirror\"\n",
+    );
+    world.write("mirror/f", "x");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert_eq!(world.read("new/config/nvim/f"), "x");
+}
+
+#[test]
+fn force_and_the_preview_read_an_ignore_entry_the_same_way() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"cache\"]\n",
+    );
+    world.write("local/f", "x");
+    world.write("mirror/cache/kept", "x");
+    world.write("mirror/cachet", "x");
+    world.run(&["push", "--apply", "--yes"]);
+    assert!(world.exists("mirror/cache/kept"));
+    assert!(!world.exists("mirror/cachet"));
+}
+
+#[test]
+fn an_ignore_glob_keeps_what_it_matches_out_of_a_run_and_safe_from_force() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"*.key\"]\n",
+    );
+    world.write("local/f", "x");
+    world.write("local/ssh/id.key", "secret");
+    world.write("mirror/old.key", "kept");
+    world.run(&["push", "--apply", "--yes"]);
+    assert!(world.exists("mirror/f") && world.exists("mirror/old.key"));
+    assert!(!world.exists("mirror/ssh/id.key"));
 }

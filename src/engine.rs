@@ -70,13 +70,14 @@ impl Diff {
     }
 }
 
+/// What applying `mapping` would change; nothing for one that is invalid.
 pub fn diff(mapping: &Mapping) -> io::Result<Diff> {
-    if mapping.directories() {
-        diff_directories(mapping)
-    } else if mapping.files() {
-        diff_files(mapping)
-    } else {
+    if !mapping.valid() {
         Ok(Diff::default())
+    } else if is_dir(mapping.src()) {
+        diff_directories(mapping)
+    } else {
+        diff_files(mapping)
     }
 }
 
@@ -85,13 +86,9 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
     let mut source_index: HashSet<String> = HashSet::new();
     let mut found: Vec<(Kind, String, bool)> = Vec::new();
 
-    fsutil::walk(src, &mut |path, directory| {
-        if !mapping.bidirectional_include(path) {
-            return Ok(if directory {
-                Walk::SkipDir
-            } else {
-                Walk::Continue
-            });
+    fsutil::walk(src, &mut |path, _| {
+        if mapping.outside(path) {
+            return Ok(Walk::SkipDir);
         }
         source_index.insert(path.to_string());
         let rel = rel_path(src, path);
@@ -118,12 +115,12 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
                 return Ok(Walk::Continue);
             }
             let src_path = paths::join(src, &rel);
-            if directory && mapping.should_prune_directory(&src_path) {
+            if mapping.outside(&src_path) {
                 return Ok(Walk::SkipDir);
             }
             // What the walk of the source passed over, a pipe say, is still there.
             let gone = !source_index.contains(&src_path) && !fsutil::is_special(&src_path);
-            if !mapping.skip(&src_path) && gone {
+            if mapping.include(&src_path) && gone {
                 found.push((Kind::Removed, rel, directory));
             }
             Ok(Walk::Continue)
@@ -132,7 +129,6 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
 
     let mut changes: Vec<Change> = found
         .into_iter()
-        .filter(|(_, rel, _)| !mapping.ignored(&paths::join(dest, rel)))
         .map(|(kind, rel, directory)| Change {
             kind,
             display: paths::join(mapping.original_dest(), &rel),
@@ -147,9 +143,9 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
 }
 
 fn diff_files(mapping: &Mapping) -> io::Result<Diff> {
-    let kind = if mapping.file_present_in_src_only() {
+    let kind = if !exists(mapping.dest()) {
         Kind::Added
-    } else if mapping.file_changed()? {
+    } else if files_differ(mapping.src(), mapping.dest())? {
         Kind::Modified
     } else {
         return Ok(Diff::default());

@@ -3,25 +3,22 @@
 //! behind. A preview draws it, a run applies it whole, and a person can apply
 //! any of its rows alone, in the run's direction or against it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 
+use crate::backup::Backup;
 use crate::config::{Config, Direction};
 use crate::engine::{self, Change, Diff, Kind};
 use crate::error::TransferError;
 use crate::fnmatch::{fnmatch, has_glob_meta};
-use crate::fsutil::{self, Walk, exists, is_dir, is_file, is_symlink};
+use crate::fsutil::{self, Walk, is_dir, is_file, is_symlink};
 use crate::hook;
 use crate::manifest::Manifest;
 use crate::mapping::Mapping;
 use crate::paths::{self, Env};
 use crate::state::{SyncState, hash_file};
 use crate::transfer;
-
-/// How many timestamped backups a pull keeps.
-pub const BACKUPS_KEPT: usize = 10;
 
 /// The paths a run was narrowed to on the command line. Empty selects all.
 #[derive(Debug, Clone, Default)]
@@ -133,10 +130,9 @@ impl Plan {
             if self.diffs[at].is_none() {
                 continue;
             }
-            for path in manifest.orphans(&dest_files_matching(mapping)) {
-                if exists(&path) {
-                    orphans.push(Orphan { path, mapping: at });
-                }
+            for file in manifest.orphans(&dest_files_matching(mapping)) {
+                let path = paths::join(mapping.dest(), &file);
+                orphans.push(Orphan { path, mapping: at });
             }
         }
         orphans.sort_by(|a, b| a.path.cmp(&b.path));
@@ -304,43 +300,6 @@ pub fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// `YYYYMMDDHHMMSS` in local time, the name a backup folder takes.
-fn timestamp() -> String {
-    jiff::Zoned::now().strftime("%Y%m%d%H%M%S").to_string()
-}
-
-/// The folder a backup taken now goes to: one no earlier run has used, as
-/// nothing a backup already holds is written over.
-pub fn new_backup_root(config: &Config) -> String {
-    let first = paths::join(&config.backups_root(), &timestamp());
-    let mut root = first.clone();
-    let mut n = 1;
-    while fs::symlink_metadata(&root).is_ok() {
-        n += 1;
-        root = format!("{first}-{n:03}");
-    }
-    root
-}
-
-/// Deletes every backup past the newest [`BACKUPS_KEPT`], returning them.
-pub fn purge_old_backups(config: &Config) -> Vec<String> {
-    let root = config.backups_root();
-    let mut backups: Vec<String> = fs::read_dir(&root)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| paths::join(&root, &entry.file_name().to_string_lossy()))
-                .collect()
-        })
-        .unwrap_or_default();
-    backups.sort_by(|a, b| b.cmp(a));
-    let purged: Vec<String> = backups.into_iter().skip(BACKUPS_KEPT).collect();
-    for backup in &purged {
-        let _ = fs::remove_dir_all(backup);
-    }
-    purged
-}
-
 /// Records what each `only` mapping of a pull now holds, which is what a later
 /// pull finds its orphans against: a file an earlier pull put there and this
 /// one could not remove stays in it.
@@ -348,28 +307,23 @@ pub fn record_manifests(mappings: &[&Mapping], manifests_root: &str) {
     for mapping in mappings {
         if let Some(manifest) = orphan_manifest(mapping, manifests_root) {
             let mut files = dest_files_matching(mapping);
-            for file in manifest.read() {
-                let left = paths::join(mapping.dest(), &file);
-                if !files.contains(&file) && (is_file(&left) || is_symlink(&left)) {
-                    files.push(file);
-                }
-            }
+            files.extend(manifest.orphans(&files));
             let _ = manifest.write(&files);
         }
     }
 }
 
-/// The machine-side and mirror-side path of a change applied in `direction`.
-fn sides(direction: Direction, change: &Change) -> (&str, &str) {
+/// The machine-side and the mirror-side path of a copy made in `direction`.
+fn sides<'a>(direction: Direction, src: &'a str, dest: &'a str) -> (&'a str, &'a str) {
     match direction {
-        Direction::Push => (&change.src, &change.dest),
-        Direction::Pull => (&change.dest, &change.src),
+        Direction::Push => (src, dest),
+        Direction::Pull => (dest, src),
     }
 }
 
 /// Records the content both sides now hold as each written file's base.
-pub fn record_synced(state: &mut SyncState, direction: Direction, change: &Change) {
-    let (local, remote) = sides(direction, change);
+fn record_synced(state: &mut SyncState, direction: Direction, change: &Change) {
+    let (local, remote) = sides(direction, &change.src, &change.dest);
     match change.kind {
         Kind::Removed => state.forget(local),
         _ if change.directory => {}
@@ -394,12 +348,7 @@ pub fn apply_rows(
     state: &mut SyncState,
 ) -> Report {
     let mut report = Report::default();
-    let backup = (direction == Direction::Pull).then(|| new_backup_root(config));
-    let mut backed_up = false;
-    // The entries this run has put in place, however a later row spells them,
-    // so none of them is saved as what it found.
-    let mut placed = HashSet::new();
-
+    let mut backup = (direction == Direction::Pull).then(|| Backup::new(config));
     let mut touched: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     // Removals first: a file may take the place of a folder they empty.
     let (removed, mut written): (Vec<&Row>, Vec<&Row>) = rows
@@ -410,36 +359,12 @@ pub fn apply_rows(
     written.sort_by_key(|row| row.mapping);
     for row in removed.into_iter().chain(written) {
         let change = &row.change;
-        let mapping = &mappings[row.mapping];
         // Saved just before it is written: an earlier row may have pointed a
         // link above it somewhere else.
-        let found = identity(&change.dest);
-        let saved = match &backup {
-            Some(root) if found.is_none_or(|entry| !placed.contains(&entry)) => {
-                back_up(&change.dest, root)
-            }
-            _ => Ok(false),
-        };
-        let result = saved.and_then(|saved| {
-            backed_up |= saved;
-            match change.kind {
-                Kind::Removed if change.directory => {
-                    let _ = fs::remove_dir(&change.dest);
-                    Ok(())
-                }
-                Kind::Removed => {
-                    transfer::remove_file_and_prune(&change.dest, mapping.dest(), mapping.src())
-                }
-                // A mapping of one file names the content, wherever its source keeps it.
-                _ if is_symlink(&change.src) && !change.rel.is_empty() => {
-                    transfer::copy_symlink(&change.src, &change.dest)
-                }
-                _ if change.directory => {
-                    fs::create_dir_all(&change.dest).map_err(|error| TransferError::from_io(&error))
-                }
-                _ => transfer::copy_file(&change.src, &change.dest),
-            }
-        });
+        let saved = backup
+            .as_mut()
+            .map_or(Ok(()), |kept| kept.save(&change.dest));
+        let result = saved.and_then(|()| write(change, &mappings[row.mapping]));
         match result {
             Err(error) => report.failures.push((change.display.clone(), error)),
             Ok(()) => {
@@ -447,8 +372,9 @@ pub fn apply_rows(
                 if change.kind == Kind::Removed {
                     report.removed.push(change.display.clone());
                 } else {
-                    let now = identity(&change.dest);
-                    placed.extend(now.filter(|_| now != found));
+                    if let Some(kept) = &mut backup {
+                        kept.placed(&change.dest);
+                    }
                     report.written.push(change.display.clone());
                     touched
                         .entry(row.mapping)
@@ -464,56 +390,32 @@ pub fn apply_rows(
             report.hooks.extend(hook::execute(&mappings[at], &files));
         }
     }
-    if backed_up {
-        report.backup = backup;
-        report.purged = purge_old_backups(config);
+    if let Some((root, purged)) = backup.and_then(Backup::finish) {
+        report.backup = Some(root);
+        report.purged = purged;
     }
     let _ = state.save();
     report
 }
 
-/// Which entry is at `path`, a link being itself and not what it leads to.
-fn identity(path: &str) -> Option<(u64, u64)> {
-    let entry = fs::symlink_metadata(path).ok()?;
-    Some((entry.dev(), entry.ino()))
-}
-
-/// Copies what is at `dest` into the backup at `root`, a link as a link, and
-/// says whether there was anything to copy. It goes to its real path, the
-/// folders above it spelled without links, so no path in a backup runs through
-/// a link the backup holds. What the backup already holds there stays.
-fn back_up(dest: &str, root: &str) -> Result<bool, TransferError> {
-    let link = is_symlink(dest);
-    if !link && !is_file(dest) {
-        return Ok(false);
-    }
-    let failed = |reason: String| {
-        TransferError::Other(format!(
-            "Left as it was, the backup of '{dest}' failed: {reason}"
-        ))
-    };
-    let folder =
-        fs::canonicalize(paths::dir_name(dest)).map_err(|error| failed(error.to_string()))?;
-    let real = paths::join(&folder.to_string_lossy(), &paths::base_name(dest));
-    let target = paths::join(root, &real);
-    let mut above = paths::dir_name(&target);
-    while above.len() > root.len() {
-        if is_symlink(&above) {
-            return Err(failed(format!("'{above}' is a link")));
+/// Puts one change in place.
+fn write(change: &Change, mapping: &Mapping) -> Result<(), TransferError> {
+    // The root of a mapping names what to read, wherever a link there leads.
+    let link = is_symlink(&change.src) && !change.rel.is_empty();
+    match change.kind {
+        Kind::Removed if change.directory => {
+            let _ = fs::remove_dir(&change.dest);
+            Ok(())
         }
-        above = paths::dir_name(&above);
+        Kind::Removed => {
+            transfer::remove_file_and_prune(&change.dest, mapping.dest(), mapping.src())
+        }
+        _ if change.directory && !link => {
+            fs::create_dir_all(&change.dest).map_err(|error| TransferError::from_io(&error))
+        }
+        _ if change.rel.is_empty() => transfer::copy_file(&change.src, &change.dest),
+        _ => transfer::copy(&change.src, &change.dest),
     }
-    if fs::symlink_metadata(&target).is_ok_and(|held| !held.is_dir()) {
-        return Ok(true);
-    }
-    let copied = if link {
-        transfer::copy_symlink(dest, &target)
-    } else {
-        transfer::copy_file(dest, &target)
-    };
-    copied
-        .map(|()| true)
-        .map_err(|error| failed(error.message().to_string()))
 }
 
 /// Records, for a mapping just applied whole, every file its two sides now
@@ -527,27 +429,16 @@ pub fn observe_synced(state: &mut SyncState, direction: Direction, mapping: &Map
         if fsutil::files_differ(src_file, dest_file).unwrap_or(true) {
             return;
         }
-        let (local, remote) = match direction {
-            Direction::Push => (src_file, dest_file),
-            Direction::Pull => (dest_file, src_file),
-        };
+        let (local, remote) = sides(direction, src_file, dest_file);
         if let Ok(hash) = hash_file(src_file)
             && state.base(local).is_none_or(|base| base.hash != hash)
         {
             state.record(local, remote, hash);
         }
     };
-    if is_file(src) {
-        record(src, dest);
-        return;
-    }
     let _ = fsutil::walk(src, &mut |path, directory| {
-        if !mapping.bidirectional_include(path) || mapping.ignore(path) {
-            return Ok(if directory {
-                Walk::SkipDir
-            } else {
-                Walk::Continue
-            });
+        if mapping.outside(path) {
+            return Ok(Walk::SkipDir);
         }
         if !directory {
             let rel = path[src.len()..].trim_start_matches('/');
@@ -560,6 +451,7 @@ pub fn observe_synced(state: &mut SyncState, direction: Direction, mapping: &Map
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fsutil::exists;
     use crate::paths::Env;
 
     pub(crate) struct World {
@@ -848,19 +740,6 @@ mod tests {
         let mut state = SyncState::load(&config.state_path());
         apply_rows(&config, Direction::Pull, &plan.mappings, &rows, &mut state);
         assert!(!exists(&world.at("home/dropped")));
-    }
-
-    #[test]
-    fn only_the_ten_newest_backups_are_kept() {
-        let world = World::new();
-        let config = world.config("", Direction::Pull);
-        for n in 0..12 {
-            fs::create_dir_all(format!("{}/202601010000{n:02}", config.backups_root())).unwrap();
-        }
-        let purged = purge_old_backups(&config);
-        assert_eq!(purged.len(), 2);
-        assert!(purged[0].ends_with("20260101000001"));
-        assert!(!exists(&purged[1]));
     }
 
     #[test]

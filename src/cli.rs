@@ -220,6 +220,10 @@ impl From<ReadArgs> for SyncArgs {
     }
 }
 
+fn config_path(given: &Option<String>, env: &Env) -> String {
+    given.clone().unwrap_or_else(|| config::default_path(env))
+}
+
 fn options(command: &str, args: &SyncArgs) -> Options {
     let (read, show) = (&args.read, &args.read.show);
     Options {
@@ -289,12 +293,7 @@ fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
             stdout_tty,
             args.read.show.no_tui,
         );
-    let path = args
-        .read
-        .show
-        .config
-        .clone()
-        .unwrap_or_else(|| config::default_path(env));
+    let path = config_path(&args.read.show.config, env);
 
     let config = match Config::load(&path, direction, env) {
         Ok(config) => config,
@@ -349,10 +348,7 @@ fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
 }
 
 fn watch_verb(args: &ShowArgs, env: &Env) -> i32 {
-    let path = args
-        .config
-        .clone()
-        .unwrap_or_else(|| config::default_path(env));
+    let path = config_path(&args.config, env);
     let config = match Config::load_watch(&path, env) {
         Ok(config) => config,
         Err(error) => return fail(error),
@@ -395,10 +391,7 @@ fn watch_verb(args: &ShowArgs, env: &Env) -> i32 {
 }
 
 fn setup(args: &SetupArgs, env: &Env) -> i32 {
-    let path = args
-        .config
-        .clone()
-        .unwrap_or_else(|| config::default_path(env));
+    let path = config_path(&args.config, env);
     let written = match &args.source {
         Some(source) => config::write_source_pointer(&path, source, env),
         None => config::write_default(&path, env),
@@ -545,10 +538,7 @@ struct MappingsArgs {
 /// `>` only, `x` ignore, `@` hooks, `?` invalid), and `-` stands for no flag
 /// and for a destination that is the path again under the other root.
 fn mappings_verb(args: &MappingsArgs, env: &Env) -> i32 {
-    let path = args
-        .config
-        .clone()
-        .unwrap_or_else(|| config::default_path(env));
+    let path = config_path(&args.config, env);
     let config = match Config::load(&path, Direction::Push, env) {
         Ok(config) => config,
         Err(error) => return config_failed(&error, env),
@@ -634,10 +624,7 @@ fn presence_word(presence: Presence) -> &'static str {
 /// repository, `repo <root> <branch> <upstream> <ahead> <behind> <dirty>`,
 /// with `-` for an absent field.
 fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
-    let path = args
-        .config
-        .clone()
-        .unwrap_or_else(|| config::default_path(env));
+    let path = config_path(&args.config, env);
     let config = match Config::load(&path, Direction::Push, env) {
         Ok(config) => config,
         Err(error) => return fail(Error::Config(error)),
@@ -678,7 +665,7 @@ fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
             .collect();
         println!(
             "{}",
-            json!({ "rows": rows, "repos": repos, "caveats": found.repo_caveats() })
+            json!({ "rows": rows, "repos": repos, "caveats": found.caveats() })
         );
     } else {
         let palette = palette_for(Some(&config), env, io::stdout().is_terminal());
@@ -710,7 +697,7 @@ fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
             );
         }
         if io::stderr().is_terminal() {
-            for caveat in found.repo_caveats() {
+            for caveat in found.caveats() {
                 eprintln!("warning: {caveat}");
             }
         }

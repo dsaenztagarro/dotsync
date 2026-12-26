@@ -34,11 +34,13 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Fixed
 
-- **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, what a backup already holds is never written over, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
+- **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
 
-- **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push therefore creates a mirror folder that does not exist yet. A file on one side and a folder on the other is still invalid.
+- **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push creates it only inside a folder or a git repository that is there, so it never takes the place of a mirror not cloned yet. A file on one side and a folder on the other is still invalid.
 
 - **An apply writes exactly what its preview lists.** A whole run skipped a file whose name began with an ignored one, `cachet` beside an ignored `cache`, after listing it; and stopped a mapping at its first failure. A file that meets a folder of its name is now listed too, and refused with its cause.
+
+- **`ignore` means the same everywhere, and takes globs as documented.** `*.key` matched nothing. `cache` also covered `cachet` in a whole run, in `watch`, and in what `force` leaves alone; now it covers `cache` and what is under it, so `force` can remove a `cachet` the source lacks.
 
 - **A symlink is compared by its target.** One whose target moved is listed as a change, and one that leads nowhere is no longer listed as added on every run.
 

@@ -13,6 +13,15 @@ use crate::paths;
 
 type Result<T> = std::result::Result<T, TransferError>;
 
+/// Copies what is at `src`, a link as a link.
+pub fn copy(src: &str, dest: &str) -> Result<()> {
+    if is_symlink(src) {
+        copy_symlink(src, dest)
+    } else {
+        copy_file(src, dest)
+    }
+}
+
 /// Copies one file atomically, keeping the source's mode.
 pub fn copy_file(src: &str, dest: &str) -> Result<()> {
     if is_dir(dest) {
@@ -43,7 +52,7 @@ fn copy_preserving_mode(src: &str, tmp: &str) -> io::Result<()> {
 }
 
 /// Recreates the link `src` is at `dest`, pointing where `src` points.
-pub fn copy_symlink(src: &str, dest: &str) -> Result<()> {
+fn copy_symlink(src: &str, dest: &str) -> Result<()> {
     if let Ok(meta) = fs::symlink_metadata(dest)
         && meta.is_dir()
     {

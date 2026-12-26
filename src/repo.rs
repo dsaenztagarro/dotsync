@@ -108,7 +108,7 @@ impl Roots {
 
 /// The nearest of `dir` and its ancestors holding a `.git`, the directory
 /// git's own discovery stops at.
-fn nearest_holding_git(dir: &str) -> Option<String> {
+pub fn nearest_holding_git(dir: &str) -> Option<String> {
     Path::new(dir)
         .ancestors()
         .find(|dir| dir.join(".git").exists())

@@ -4,11 +4,11 @@
 //! included, because they decide which files a configuration moves.
 
 use std::fs;
-use std::io;
 
 use crate::fnmatch::{fnmatch, has_glob_meta};
-use crate::fsutil::{exists, files_differ, is_dir, is_file};
+use crate::fsutil::{exists, is_dir, is_file};
 use crate::paths::{self, Env};
+use crate::repo;
 
 /// Why a mapping is skipped this run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,9 @@ pub enum Invalidity {
     SrcMissing,
     /// A file on one side and a directory on the other.
     KindsDiffer,
+    /// A push whose mirror has neither the destination, nor a folder to hold
+    /// it, nor a repository around it: one not cloned yet, most likely.
+    MirrorMissing,
 }
 
 impl Invalidity {
@@ -45,6 +48,10 @@ impl Invalidity {
             Invalidity::KindsDiffer => (
                 "one side is a file and the other a directory".to_string(),
                 "check config",
+            ),
+            Invalidity::MirrorMissing => (
+                "the mirror is not there".to_string(),
+                "clone its repository, or create the folder",
             ),
             Invalidity::PathsSame => (
                 "source and destination are the same".to_string(),
@@ -77,6 +84,8 @@ pub struct Attributes {
     pub force: bool,
     pub hooks: Vec<String>,
     pub sync_type: Option<String>,
+    /// The destination is the mirror's side, which a sync never founds.
+    pub to_mirror: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -181,23 +190,6 @@ impl Mapping {
         }
     }
 
-    /// Whether a directory goes to a directory, or to nothing yet.
-    pub fn directories(&self) -> bool {
-        is_dir(&self.src) && (is_dir(&self.dest) || !exists(&self.dest))
-    }
-
-    pub fn files(&self) -> bool {
-        self.files_present() || self.file_present_in_src_only()
-    }
-
-    pub fn files_present(&self) -> bool {
-        is_file(&self.src) && is_file(&self.dest)
-    }
-
-    pub fn file_present_in_src_only(&self) -> bool {
-        is_file(&self.src) && !exists(&self.dest)
-    }
-
     pub fn valid(&self) -> bool {
         self.invalidity().is_none()
     }
@@ -211,33 +203,32 @@ impl Mapping {
         if self.src == self.dest {
             return Some(Invalidity::PathsSame);
         }
-        if self.dest.starts_with(&format!("{}/", self.src))
-            || self.src.starts_with(&format!("{}/", self.dest))
-        {
+        // Judged by the real paths too: a root that is a link is followed, and
+        // `force` would remove a source that its destination holds.
+        let nested =
+            |a: &str, b: &str| paths::is_parent_or_same(a, b) || paths::is_parent_or_same(b, a);
+        let real = |path: &str| {
+            fs::canonicalize(path).map_or_else(
+                |_| path.to_string(),
+                |real| real.to_string_lossy().into_owned(),
+            )
+        };
+        let (src, dest) = (real(&self.src), real(&self.dest));
+        if nested(&self.src, &self.dest) || (src != dest && nested(&src, &dest)) {
             return Some(Invalidity::PathsNested);
-        }
-        // Roots are followed, so one that is a link can nest what the text
-        // does not, and `force` would then remove the source itself.
-        if let (Ok(src), Ok(dest)) = (fs::canonicalize(&self.src), fs::canonicalize(&self.dest))
-            && src != dest
-            && (src.starts_with(&dest) || dest.starts_with(&src))
-        {
-            return Some(Invalidity::PathsNested);
-        }
-        if self.directories() || self.files() {
-            return None;
         }
         if !exists(&self.src) {
             return Some(Invalidity::SrcMissing);
         }
-        Some(Invalidity::KindsDiffer)
-    }
-
-    pub fn file_changed(&self) -> io::Result<bool> {
-        if !self.files_present() {
-            return Ok(false);
+        if !exists(&self.dest) {
+            let placed = !self.attrs.to_mirror
+                || is_dir(&paths::dir_name(&self.dest))
+                || repo::nearest_holding_git(&self.dest).is_some();
+            return (!placed).then_some(Invalidity::MirrorMissing);
         }
-        files_differ(&self.src, &self.dest)
+        let alike = (is_dir(&self.src) && is_dir(&self.dest))
+            || (is_file(&self.src) && is_file(&self.dest));
+        (!alike).then_some(Invalidity::KindsDiffer)
     }
 
     /// Whether `path` is inside an `only` entry.
@@ -245,7 +236,7 @@ impl Mapping {
         if !self.has_inclusions() || path == self.src {
             return true;
         }
-        self.only.iter().any(|only| inclusion_matches(only, path))
+        self.only.iter().any(|only| covers(only, path))
     }
 
     /// Whether `path` is inside an `only` entry or an ancestor of one, so a
@@ -256,33 +247,23 @@ impl Mapping {
         }
         self.only
             .iter()
-            .any(|only| inclusion_matches(only, path) || inclusion_is_ancestor(path, only))
+            .any(|only| covers(only, path) || inclusion_is_ancestor(path, only))
     }
 
-    /// A raw prefix test, as the Ruby original's is: an entry `/a/foo` also
-    /// ignores `/a/foobar`. The diff engine filters with `ignored`.
+    /// Whether `path` is an `ignore` entry or inside one, however the entry is
+    /// written. A sibling that only shares its prefix is not.
     pub fn ignore(&self, path: &str) -> bool {
-        self.ignores.iter().any(|ignore| path.starts_with(ignore))
-    }
-
-    /// Boundary-aware, unlike `ignore`: an entry, however it is written,
-    /// ignores itself and what is inside it, never a sibling that shares its
-    /// prefix.
-    pub fn ignored(&self, path: &str) -> bool {
-        self.ignores
-            .iter()
-            .any(|ignore| paths::is_parent_or_same(ignore, path))
+        self.ignores.iter().any(|ignore| covers(ignore, path))
     }
 
     pub fn skip(&self, path: &str) -> bool {
         self.ignore(path) || !self.include(path)
     }
 
-    pub fn should_prune_directory(&self, path: &str) -> bool {
-        if self.ignore(path) {
-            return true;
-        }
-        self.has_inclusions() && !self.bidirectional_include(path)
+    /// Whether neither `path` nor anything under it belongs to this mapping,
+    /// so a walk of either side leaves it out whole.
+    pub fn outside(&self, path: &str) -> bool {
+        self.ignore(path) || !self.bidirectional_include(path)
     }
 
     /// The single-file mapping for `path` under the source, which is what a
@@ -318,6 +299,7 @@ impl Mapping {
             Attributes {
                 src: self.attrs.dest.clone(),
                 dest: self.attrs.src.clone(),
+                to_mirror: !self.attrs.to_mirror,
                 ..self.attrs.clone()
             },
             &self.env,
@@ -325,11 +307,12 @@ impl Mapping {
     }
 }
 
-fn inclusion_matches(inclusion: &str, path: &str) -> bool {
-    if has_glob_meta(inclusion) {
-        return fnmatch(inclusion, path);
+/// Whether a filter `entry`, a path or a glob, takes in `path`.
+fn covers(entry: &str, path: &str) -> bool {
+    if has_glob_meta(entry) {
+        return fnmatch(entry, path);
     }
-    paths::is_parent_or_same(inclusion, path)
+    paths::is_parent_or_same(entry, path)
 }
 
 fn inclusion_is_ancestor(path: &str, inclusion: &str) -> bool {
@@ -395,7 +378,6 @@ mod tests {
             &tree.env(),
         );
         assert!(mapping.valid());
-        assert!(mapping.file_present_in_src_only());
     }
 
     #[test]
@@ -449,6 +431,29 @@ mod tests {
     }
 
     #[test]
+    fn a_push_never_founds_a_mirror_that_is_not_there() {
+        let tree = Tree::new();
+        let invalidity = |dest: &str, to_mirror: bool| {
+            Mapping::new(
+                Attributes {
+                    src: tree.path("src"),
+                    dest: tree.path(dest),
+                    to_mirror,
+                    ..Attributes::default()
+                },
+                &tree.env(),
+            )
+            .invalidity()
+        };
+        let missing = Some(Invalidity::MirrorMissing);
+        assert_eq!(invalidity("dotfiles/config/nvim", true), missing);
+        assert_eq!(invalidity("dotfiles/config/nvim", false), None, "a pull");
+        assert_eq!(invalidity("dotfiles", true), None, "its folder is there");
+        fs::create_dir_all(tree.path("dotfiles/.git")).unwrap();
+        assert_eq!(invalidity("dotfiles/config/nvim", true), None, "cloned");
+    }
+
+    #[test]
     fn a_path_naming_an_unset_variable_is_invalid_and_names_the_variable() {
         let tree = Tree::new();
         let mapping = Mapping::new(
@@ -491,7 +496,7 @@ mod tests {
         assert!(mapping.bidirectional_include(&tree.path("src/conf")));
         assert!(mapping.bidirectional_include(&tree.path("src/conf/app")));
         assert!(!mapping.bidirectional_include(&tree.path("src/other")));
-        assert!(mapping.should_prune_directory(&tree.path("src/other")));
+        assert!(mapping.outside(&tree.path("src/other")));
     }
 
     #[test]
@@ -504,11 +509,11 @@ mod tests {
     }
 
     #[test]
-    fn an_ignore_entry_is_a_raw_prefix() {
+    fn an_ignore_entry_covers_what_is_under_it_and_no_sibling_sharing_its_prefix() {
         let tree = Tree::new();
         let mapping = tree.mapping(&[], &["cache"]);
         assert!(mapping.ignore(&tree.path("src/cache/x")));
-        assert!(mapping.ignore(&tree.path("src/cachefoo")));
+        assert!(!mapping.ignore(&tree.path("src/cachefoo")));
         assert!(!mapping.ignore(&tree.path("src/other")));
         assert!(mapping.skip(&tree.path("dest/cache")));
     }

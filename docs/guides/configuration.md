@@ -100,7 +100,7 @@ These apply when the source is a directory, in both directions.
   With `only`, just the files `only` selects are managed; the rest are left alone.
 - **`only = [...]`** transfers just these relative paths or globs from the source, creating parent directories as needed: `["nvim", "zsh"]`, `["bundle/config", "ghc/ghci.conf"]`, `["local.*.plist"]`.
   On a pull, a file an earlier pull placed that `only` no longer selects is removed as an **orphan** (not under `force`, which already mirrors the whole directory).
-- **`ignore = [...]`** excludes relative paths or globs.
+- **`ignore = [...]`** excludes relative paths, with everything under them, or globs. `cache` does not cover `cachet`; `cache*` covers both.
   When `only` and `ignore` both match a path, `ignore` wins.
 
 Globs support `*`, `?` and `[charset]`, and mix freely with exact paths.

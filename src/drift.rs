@@ -13,7 +13,7 @@ use crate::config::{Config, Direction};
 use crate::engine::{self, Change, Kind};
 use crate::fsutil::modified;
 use crate::history::History;
-use crate::mapping::Mapping;
+use crate::mapping::{Invalidity, Mapping};
 use crate::paths;
 use crate::plan::Row;
 use crate::repo::{self, RepoStatus, Roots};
@@ -149,8 +149,16 @@ impl Drift {
         parts.join(" · ")
     }
 
-    pub fn repo_caveats(&self) -> Vec<String> {
-        repo_caveats(&self.repos)
+    /// What a person should know before trusting the read: a mirror that is
+    /// not there is never two sides that agree.
+    pub fn caveats(&self) -> Vec<String> {
+        let mut caveats = repo_caveats(&self.repos);
+        let missing = Some(Invalidity::MirrorMissing);
+        if self.mappings.iter().any(|one| one.invalidity() == missing) {
+            let (reason, fix) = Invalidity::MirrorMissing.words();
+            caveats.push(format!("{reason} — {fix}"));
+        }
+        caveats
     }
 }
 
@@ -237,12 +245,7 @@ pub fn read(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift
         let root = found.of(mapping.dest());
         let local_display = |rel: &str| paths::join(mapping.original_src(), rel);
         // One side may be missing whole, so each direction answers for itself.
-        let sent = if mapping.valid() {
-            engine::diff(mapping)?.changes
-        } else {
-            Vec::new()
-        };
-        for change in sent {
+        for change in engine::diff(mapping)?.changes {
             if change.directory || change.kind == Kind::Removed || in_git_dir(&change.rel) {
                 continue;
             }
@@ -281,11 +284,7 @@ pub fn read(config: &Config, state: &SyncState, fetch: bool) -> io::Result<Drift
                 mapping: at,
             });
         }
-        let reversed = mapping.reversed();
-        if !reversed.valid() {
-            continue;
-        }
-        for change in engine::diff(&reversed)?.changes {
+        for change in engine::diff(&mapping.reversed())?.changes {
             if change.directory || change.kind != Kind::Added || in_git_dir(&change.rel) {
                 continue;
             }
@@ -738,7 +737,7 @@ mod tests {
             ..Drift::default()
         };
         assert_eq!(
-            found.repo_caveats(),
+            found.caveats(),
             [
                 "the mirror is 3 commits behind origin/main — pull the repository first",
                 "the mirror holds 2 uncommitted files",

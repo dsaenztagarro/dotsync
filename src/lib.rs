@@ -2,6 +2,7 @@
 //! The engine computes data and renders nothing; the classic line renderer,
 //! the cockpit and the headless verbs each draw the same values.
 
+pub mod backup;
 pub mod cli;
 pub mod cockpit;
 pub mod config;
