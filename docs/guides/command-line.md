@@ -2,7 +2,7 @@
 
 `push` and `pull` preview by default: no file is written until you pass `--apply` (`-a`), or confirm an apply in the [cockpit](cockpit.md).
 `watch` copies changes as they happen, with no preview.
-A destination folder that does not exist yet is created by the apply, and the preview lists what goes in it. A push creates one only inside a folder or a git repository that is there, so clone your dotfiles first.
+A destination folder that does not exist yet is created by the apply, and the preview lists what goes in it. A push creates one only inside a git repository, so clone your dotfiles first.
 
 ## Commands
 
@@ -32,7 +32,7 @@ dotsync diff '*.lua'                    # only the Lua files
 
 ## Flags of `push`, `pull`, `diff`, `status` and `watch`
 
-`--apply`, `--dry-run` and `--yes` belong to `push` and `pull` alone. `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`.
+`--apply`, `--dry-run` and `--yes` belong to `push` and `pull` alone. `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`, and `status` the same with `--show-env` and `--fetch` in place of `--show-mappings`.
 
 **Running**
 
@@ -68,7 +68,7 @@ The cockpit never opens, and plain lines are printed instead, when:
 - `--apply`, `--quiet`, `--yes` or `--no-tui` is passed, or `DOTSYNC_NO_TUI` is set;
 - `CI` is set, or `TERM` is unset or `dumb`.
 
-`drift` answers in its exit code: `0` the sides agree, `3` they differ and every file leans one way, `4` at least one file needs you to pick a direction.
+`drift` answers in its exit code: `0` the sides agree, `3` they differ and every file leans one way, `4` at least one file needs you to pick a direction, `1` it could not compare them, a mirror that is not there among the reasons.
 
 ## Watching
 

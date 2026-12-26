@@ -26,7 +26,7 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Removed
 
-- **Breaking: `diff` and `status` no longer take `--apply`, `--dry-run` or `--yes`, and `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`.** They accepted the others and ignored them.
+- **Breaking: `diff` and `status` no longer take `--apply`, `--dry-run` or `--yes`, `status` takes no paths, and it and `watch` take only the flags they read: `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`.** They accepted the others and ignored them.
 
 - **Breaking: the flags `--create-dest`, `--only-diff`, `--trace`, `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff`.** Passing one is an error. `--create-dest` is no longer needed, and the others did nothing ([#46](https://github.com/dsaenztagarro/dotsync/issues/46)).
 
@@ -36,9 +36,13 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 - **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
 
-- **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push creates it only inside a folder or a git repository that is there, so it never takes the place of a mirror not cloned yet. A file on one side and a folder on the other is still invalid.
+- **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push creates it only inside a git repository, so it never takes the place of a mirror not cloned yet, and `drift` fails with the reason rather than reporting that the sides agree. A file on one side and a folder on the other is still invalid.
 
 - **An apply writes exactly what its preview lists.** A whole run skipped a file whose name began with an ignored one, `cachet` beside an ignored `cache`, after listing it; and stopped a mapping at its first failure. A file that meets a folder of its name is now listed too, and refused with its cause.
+
+- **A pull no longer removes a file another mapping still selects.** Two `only` mappings of one shorthand, one in a shared base and one in a machine's file, each took the other's files for orphans.
+
+- **`watch` honours `only`.** It copied every file that changed under a mapping's folder to the mirror.
 
 - **`ignore` means the same everywhere, and takes globs as documented.** `*.key` matched nothing. `cache` also covered `cachet` in a whole run, in `watch`, and in what `force` leaves alone; now it covers `cache` and what is under it, so `force` can remove a `cachet` the source lacks.
 

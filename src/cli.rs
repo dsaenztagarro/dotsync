@@ -52,13 +52,13 @@ enum Command {
     /// Preview machine -> mirror changes without applying
     Diff(ReadArgs),
     /// Show where machine and mirror disagree, the mappings and the config
-    Status(ReadArgs),
+    Status(StatusArgs),
     /// Print each file machine and mirror disagree on, and which way it leans
     Drift(DriftArgs),
     /// Print each mapping: its flags, its scope, its path and where it goes
     Mappings(MappingsArgs),
     /// Watch sources and sync changes live (Ctrl+C to exit)
-    Watch(ShowArgs),
+    Watch(WatchArgs),
     /// Write a starter configuration file
     #[command(alias = "init")]
     Setup(SetupArgs),
@@ -82,8 +82,31 @@ struct SyncArgs {
     yes: bool,
 }
 
-/// What a verb that only reads takes.
+/// What `status` takes: it always shows the options and the mappings.
 #[derive(Args)]
+struct StatusArgs {
+    #[command(flatten)]
+    show: ShowArgs,
+    /// Show referenced environment variables
+    #[arg(long)]
+    show_env: bool,
+    /// Ask the mirror's git remote what it has before reading
+    #[arg(long)]
+    fetch: bool,
+}
+
+/// What `watch` takes.
+#[derive(Args)]
+struct WatchArgs {
+    #[command(flatten)]
+    show: ShowArgs,
+    /// Show the mappings table
+    #[arg(long)]
+    show_mappings: bool,
+}
+
+/// What a verb that lists differences takes.
+#[derive(Args, Default)]
 struct ReadArgs {
     /// Narrow the run to these files or folders
     paths: Vec<String>,
@@ -92,6 +115,9 @@ struct ReadArgs {
     /// Run hooks even when nothing changed
     #[arg(long)]
     force_hooks: bool,
+    /// Show the mappings table
+    #[arg(long)]
+    show_mappings: bool,
     /// Show referenced environment variables
     #[arg(long)]
     show_env: bool,
@@ -112,8 +138,8 @@ struct ReadArgs {
     fetch: bool,
 }
 
-/// What `watch` takes, and every verb that prints the mappings with it.
-#[derive(Args)]
+/// What every verb that prints sections takes.
+#[derive(Args, Default)]
 struct ShowArgs {
     /// Path to the config file
     #[arg(short, long)]
@@ -127,9 +153,6 @@ struct ShowArgs {
     /// Show the mappings and differences legends
     #[arg(long)]
     legend: bool,
-    /// Show the mappings table
-    #[arg(long)]
-    show_mappings: bool,
     /// Print classic line output instead of the interactive screen
     #[arg(long)]
     no_tui: bool,
@@ -196,10 +219,16 @@ pub fn main() -> i32 {
         Command::Pull(args) => sync("pull", Direction::Pull, args, &env),
         Command::Push(args) => sync("push", Direction::Push, args, &env),
         Command::Diff(args) => sync("diff", Direction::Push, args.into(), &env),
-        Command::Status(mut args) => {
-            args.only_config = true;
-            args.only_mappings = true;
-            sync("status", Direction::Push, args.into(), &env)
+        Command::Status(args) => {
+            let read = ReadArgs {
+                show: args.show,
+                show_env: args.show_env,
+                fetch: args.fetch,
+                only_config: true,
+                only_mappings: true,
+                ..ReadArgs::default()
+            };
+            sync("status", Direction::Push, read.into(), &env)
         }
         Command::Drift(args) => drift_verb(&args, &env),
         Command::Mappings(args) => mappings_verb(&args, &env),
@@ -234,7 +263,7 @@ fn options(command: &str, args: &SyncArgs) -> Options {
         verbose: show.verbose,
         force_hooks: read.force_hooks,
         legend: show.legend,
-        show_mappings: show.show_mappings,
+        show_mappings: read.show_mappings,
         show_env: read.show_env,
         show_options: read.show_options,
         only_config: read.only_config,
@@ -347,18 +376,18 @@ fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
     }
 }
 
-fn watch_verb(args: &ShowArgs, env: &Env) -> i32 {
-    let path = config_path(&args.config, env);
+fn watch_verb(args: &WatchArgs, env: &Env) -> i32 {
+    let path = config_path(&args.show.config, env);
     let config = match Config::load_watch(&path, env) {
         Ok(config) => config,
         Err(error) => return fail(error),
     };
-    let screen = !args.quiet
+    let screen = !args.show.quiet
         && tui_enabled(
             env,
             io::stdin().is_terminal(),
             io::stdout().is_terminal(),
-            args.no_tui,
+            args.show.no_tui,
         );
     if screen {
         let palette = palette_for(Some(&config), env, true);
@@ -377,9 +406,9 @@ fn watch_verb(args: &ShowArgs, env: &Env) -> i32 {
     let mut log = Logger::new(&mut out, colour_on(env, io::stdout().is_terminal()));
     let icons = ui::icons(GlyphSet::load(config.raw()), config.raw());
     let options = Options {
-        quiet: args.quiet,
-        verbose: args.verbose,
-        legend: args.legend,
+        quiet: args.show.quiet,
+        verbose: args.show.verbose,
+        legend: args.show.legend,
         show_mappings: args.show_mappings,
         ..Options::default()
     };
@@ -697,13 +726,15 @@ fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
             );
         }
         if io::stderr().is_terminal() {
-            for caveat in found.caveats() {
+            for caveat in drift::repo_caveats(&found.repos) {
                 eprintln!("warning: {caveat}");
             }
         }
     }
 
-    if found.aligned() {
+    if let Some(reason) = found.unread() {
+        fail(reason)
+    } else if found.aligned() {
         EXIT_OK
     } else if found.count(Lean::Conflict) + found.count(Lean::Unknown) > 0 {
         EXIT_UNDECIDED

@@ -21,9 +21,10 @@ config -> plan (rows) -> preview draws them
 
 - **One write path.** A whole run applies all of its rows: the removals first, then the writes in the order the configuration lists the mappings, so the later of two writing one file wins. Past them it only records: the files both sides already agreed on, and what each `only` mapping holds.
 - **A backup holds the files and symlinks the rows overwrite or remove, each at its real path, a symlink as a symlink.** The folders above an entry are spelled without links as it is saved, so nothing is written through a link the backup holds. Each run takes a folder of its own and never saves what it wrote itself, and a row that cannot be saved is not applied. None is made when there are none.
+- **An orphan is a file no mapping selects.** Mappings can share a manifest, a base configuration's and a machine's, and each used to take the other's files for orphans.
 - **A missing destination is valid**, and its files are additions. A missing source stays invalid, so a missing folder never reads as a request to delete.
-- **A push never founds the mirror.** A missing destination is refused when neither its folder nor a git repository around it is there, since a folder made in a clone's place makes `git clone` refuse.
-- **`ignore` means one thing.** An entry is a path with what is under it, or a glob, as for `only`, in the preview, the apply, `force` and `watch`. It was a raw prefix in some of them, so `cache` covered `cachet`, and a glob matched nothing.
+- **A push never founds the mirror.** A push creates a folder only inside a git repository, one that is the home folder itself aside, since a folder made in a clone's place makes `git clone` refuse. A single file still goes into a folder that is there.
+- **`ignore` means one thing.** An entry is a path with what is under it, or a glob, as for `only`, read inside the mapping so that its folder's own name is never a glob, in the preview, the apply, `force` and `watch`. It was a raw prefix in some of them, so `cache` covered `cachet`, and a glob matched nothing.
 - **Two symlinks are compared by their targets.** The preview used to miss a link whose target moved, which the whole copy then rewrote unseen, and to list a dangling link on every run.
 - **Plain output is coloured only by the `Logger`,** which knows whether colour is on.
 - **A flag that does nothing is not accepted.**
@@ -42,7 +43,7 @@ config -> plan (rows) -> preview draws them
 
 - **Easier:** what a preview lists is what an apply writes, and the parity harness and the cockpit exercise the same code.
 - **Easier:** a new machine's first pull asks once.
-- **Harder:** a mirror that is no git repository needs a new mapping's parent folder made by hand.
+- **Harder:** a mirror that is no git repository needs each new mapping's folder made by hand, as it did before.
 - **Harder:** `force` removes a file whose name only begins with an ignored one, which the raw prefix used to protect.
 - **Harder:** a script passing a removed flag stops with a usage error.
 - **Limit:** a file whose content is equal on both sides and whose mode differs is not a row, so it is never touched. A whole run used to correct the mode as a side effect when the mapping had another change.

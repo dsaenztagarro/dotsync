@@ -149,15 +149,21 @@ impl Drift {
         parts.join(" · ")
     }
 
-    /// What a person should know before trusting the read: a mirror that is
-    /// not there is never two sides that agree.
+    /// Why a mapping could not be compared, when its mirror is not there: that
+    /// is never two sides that agree.
+    pub fn unread(&self) -> Option<String> {
+        let missing = Invalidity::MirrorMissing;
+        let (reason, fix) = missing.words();
+        self.mappings
+            .iter()
+            .find(|one| one.invalidity().as_ref() == Some(&missing))
+            .map(|one| format!("{}: {reason} — {fix}", one.original_dest()))
+    }
+
+    /// What a person should know before trusting the read.
     pub fn caveats(&self) -> Vec<String> {
         let mut caveats = repo_caveats(&self.repos);
-        let missing = Some(Invalidity::MirrorMissing);
-        if self.mappings.iter().any(|one| one.invalidity() == missing) {
-            let (reason, fix) = Invalidity::MirrorMissing.words();
-            caveats.push(format!("{reason} — {fix}"));
-        }
+        caveats.extend(self.unread());
         caveats
     }
 }

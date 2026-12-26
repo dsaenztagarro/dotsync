@@ -132,10 +132,18 @@ impl Plan {
             }
             for file in manifest.orphans(&dest_files_matching(mapping)) {
                 let path = paths::join(mapping.dest(), &file);
-                orphans.push(Orphan { path, mapping: at });
+                // Mappings can share a manifest, and a file can move from one
+                // mapping to another: it is left behind by all or by none.
+                let selected = |other: &Mapping| {
+                    paths::is_parent_or_same(other.dest(), &path) && other.include(&path)
+                };
+                if !self.mappings.iter().any(selected) {
+                    orphans.push(Orphan { path, mapping: at });
+                }
             }
         }
         orphans.sort_by(|a, b| a.path.cmp(&b.path));
+        orphans.dedup_by(|a, b| a.path == b.path);
         orphans
     }
 
@@ -224,7 +232,7 @@ fn dest_files_matching(mapping: &Mapping) -> Vec<String> {
     }
     fsutil::files_under(dest)
         .into_iter()
-        .filter(|rel| mapping.include(&paths::join(dest, rel)))
+        .filter(|rel| !mapping.skip(&paths::join(dest, rel)))
         .collect()
 }
 

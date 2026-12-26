@@ -24,7 +24,7 @@ Invalid Paths (2):
 | Reason | Fix |
 | --- | --- |
 | `source does not exist` | Check the variable it names (`dotsync status` shows each one's value), or `git pull` the mirror so the path exists. |
-| `the mirror is not there` | Clone the mirror's repository. For a mirror that is no repository, create the folder the destination goes in. |
+| `destination folder does not exist, and no git repository holds it` | Clone the mirror's repository. For a mirror that is no repository, create the folder. |
 | `one side is a file and the other a directory` | Correct the mapping's paths, or remove the side that is wrong. |
 | `source and destination are the same` / `are nested` | Correct the mapping's paths. |
 

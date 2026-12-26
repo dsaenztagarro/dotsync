@@ -78,6 +78,12 @@ impl World {
         String::from_utf8_lossy(&self.run(args).stdout).replace(&self.root, "<root>")
     }
 
+    /// The world as a clone: a push may make the folders its mirror lacks.
+    fn cloned(self) -> World {
+        fs::create_dir_all(self.at(".git")).unwrap();
+        self
+    }
+
     fn pipe(&self, rel: &str) {
         let made = Command::new("mkfifo").arg(self.at(rel)).status();
         assert!(made.unwrap().success());
@@ -464,7 +470,7 @@ fn a_missing_destination_is_listed_by_a_preview_and_created_by_an_apply_either_w
         "[[sync.mappings]]\nlocal = \"$ROOT/local/a/dir\"\nremote = \"$ROOT/mirror/a/dir\"\nforce = true\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/local/b/file\"\nremote = \"$ROOT/mirror/b/file\"\n",
     );
-    fs::create_dir_all(world.at(".git")).unwrap();
+    let world = world.cloned();
     for (from, to, verb) in [("mirror", "local", "pull"), ("local", "mirror", "push")] {
         for side in ["local", "mirror"] {
             fs::remove_dir_all(world.at(side)).unwrap();
@@ -494,7 +500,8 @@ fn drift_lists_what_a_folder_only_one_side_has_holds() {
     let world = World::new(
         "[[sync.mappings]]\nlocal = \"$ROOT/local/a\"\nremote = \"$ROOT/mirror/a\"\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/local/b\"\nremote = \"$ROOT/mirror/b\"\n",
-    );
+    )
+    .cloned();
     world.write("local/a/f", "x");
     world.write("mirror/b/f", "x");
     assert_eq!(
@@ -562,7 +569,8 @@ fn a_one_file_mapping_copies_what_its_symlink_points_at_and_a_folder_recreates_i
     let world = World::new(
         "[[sync.mappings]]\nlocal = \"$ROOT/local/rc\"\nremote = \"$ROOT/mirror/rc\"\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/local/dir\"\nremote = \"$ROOT/mirror/dir\"\n",
-    );
+    )
+    .cloned();
     world.write("home/real", "content");
     fs::create_dir_all(world.at("local/dir")).unwrap();
     std::os::unix::fs::symlink(world.at("home/real"), world.at("local/rc")).unwrap();
@@ -776,7 +784,7 @@ fn force_hooks_runs_each_mappings_hooks_once_when_its_only_changes_are_removals(
     let world = World::new(
         "[[sync.mappings]]\nlocal = \"$ROOT/local/a\"\nremote = \"$ROOT/mirror/a\"\nforce = true\nhooks = { post_push = \"echo removals\" }\n\n\
          [[sync.mappings]]\nlocal = \"$ROOT/local/b\"\nremote = \"$ROOT/mirror/b\"\nhooks = { post_push = \"echo writes\" }\n",
-    );
+    ).cloned();
     for file in ["local/a/f", "mirror/a/f", "mirror/a/extra", "local/b/f"] {
         world.write(file, "x");
     }
@@ -840,7 +848,7 @@ fn a_root_that_is_a_link_to_a_folder_is_compared_and_synced_by_what_it_holds() {
 
 #[test]
 fn a_linked_source_root_fills_a_destination_that_is_missing() {
-    let world = World::two_way();
+    let world = World::two_way().cloned();
     fs::remove_dir(world.at("local")).unwrap();
     fs::remove_dir(world.at("mirror")).unwrap();
     world.write("real/f", "x");
@@ -1315,12 +1323,12 @@ fn a_push_never_founds_the_repository_the_mirror_is_and_says_what_to_do() {
     world.write("local/f", "x");
     let out = world.stdout(&["push", "--apply", "--yes"]);
     assert!(
-        out.contains("the mirror is not there · fix: clone its repository, or create the folder"),
+        out.contains("no git repository holds it · fix: clone the mirror, or create the folder"),
         "{out}"
     );
     assert!(!world.exists("dotfiles"));
     let drift = world.stdout(&["drift", "--json"]);
-    assert!(drift.contains("the mirror is not there"), "{drift}");
+    assert!(drift.contains("clone the mirror"), "{drift}");
 
     fs::create_dir_all(world.at("dotfiles/.git")).unwrap();
     world.run(&["push", "--apply", "--yes"]);
@@ -1361,4 +1369,88 @@ fn an_ignore_glob_keeps_what_it_matches_out_of_a_run_and_safe_from_force() {
     world.run(&["push", "--apply", "--yes"]);
     assert!(world.exists("mirror/f") && world.exists("mirror/old.key"));
     assert!(!world.exists("mirror/ssh/id.key"));
+}
+
+#[test]
+fn a_pull_never_removes_as_an_orphan_a_file_another_mapping_still_selects() {
+    let two = "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [\"git\", \"zsh\"]\n[[sync.home]]\nonly = [\"mac\"]\n[[sync.home]]\npath = \"env\"\n";
+    let world = World::new(two);
+    for file in ["git/config", "zsh/rc", "mac/m", "env/f"] {
+        world.write(&format!("mirror/{file}"), "1");
+    }
+    world.run(&["pull", "--apply", "--yes"]);
+    world.write("mirror/env/f", "22");
+    let out = world.stdout(&["pull", "--apply", "--yes"]);
+    assert!(!out.contains("Orphans"), "{out}");
+
+    let moved = "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [\"zsh\"]\n[[sync.home]]\npath = \"git\"\n[[sync.home]]\npath = \"env\"\n";
+    world.write("dotsync.toml", moved);
+    world.write("mirror/env/f", "333");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert!(world.exists("home/git/config") && world.exists("home/zsh/rc"));
+    assert!(!world.exists("home/mac/m"), "no mapping selects it now");
+}
+
+#[test]
+fn a_file_ignore_kept_out_is_no_orphan_once_only_stops_selecting_its_folder() {
+    let only = |entries: &str| {
+        format!(
+            "[vars]\nHOME_MIRROR = \"$ROOT/mirror\"\n[[sync.home]]\nonly = [{entries}]\nignore = [\"git/private\"]\n"
+        )
+    };
+    let world = World::new(&only("\"git\", \"mac\""));
+    world.write("mirror/git/config", "1");
+    world.write("mirror/mac/m", "1");
+    world.write("home/git/private", "mine");
+    world.run(&["pull", "--apply", "--yes"]);
+    world.write("dotsync.toml", &only("\"mac\""));
+    world.write("mirror/mac/m", "22");
+    world.run(&["pull", "--apply", "--yes"]);
+    assert!(!world.exists("home/git/config"));
+    assert_eq!(world.read("home/git/private"), "mine");
+}
+
+#[test]
+fn a_filter_reads_the_path_inside_the_mapping_whatever_characters_its_own_folder_has() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/l [work]*\"\nremote = \"$ROOT/mirror\"\nforce = true\nignore = [\"secret\", \"[id]\", \"plug?\"]\n",
+    );
+    for file in ["secret/k", "[id]/k", "plug1/k", "f"] {
+        world.write(&format!("l [work]*/{file}"), "x");
+    }
+    world.write("mirror/secret/other", "kept");
+    world.run(&["push", "--apply", "--yes"]);
+    assert!(world.exists("mirror/f") && world.exists("mirror/secret/other"));
+    for ignored in ["secret/k", "[id]", "plug1"] {
+        assert!(!world.exists(&format!("mirror/{ignored}")), "{ignored}");
+    }
+}
+
+#[test]
+fn drift_fails_and_says_why_when_the_mirror_is_not_there() {
+    let world =
+        World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
+    world.write("local/f", "x");
+    let output = world.run(&["drift"]);
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("clone the mirror"), "{said}");
+}
+
+#[test]
+fn status_takes_only_the_flags_it_reads() {
+    let world = World::two_way();
+    for given in [
+        "nvim",
+        "--diff-content",
+        "--only-config",
+        "--only-mappings",
+        "--show-mappings",
+    ] {
+        assert_eq!(
+            world.run(&["status", given]).status.code(),
+            Some(2),
+            "{given}"
+        );
+    }
 }
