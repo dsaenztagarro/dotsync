@@ -1,6 +1,6 @@
 # Running dotsync from the command line
 
-`dotsync` with no command is `dotsync status`: the [cockpit](cockpit.md) on a terminal, and the configuration and mappings as plain lines anywhere else. It takes `status`'s flags, as in `dotsync --fetch`.
+`dotsync` with no command is `dotsync status`: the [cockpit](cockpit.md) on a terminal, and one line per file the two sides disagree on anywhere else. It takes `status`'s flags, as in `dotsync --fetch`.
 
 `push` and `pull` preview by default: no file is written until you pass `--apply` (`-a`), or confirm an apply in the [cockpit](cockpit.md).
 `watch` copies changes as they happen, with no preview.
@@ -10,16 +10,14 @@ A destination folder that does not exist yet is created by the apply, and the pr
 
 | Command | What it does |
 | --- | --- |
-| `status` | The default. Where the two sides disagree, the mappings and the configuration. Opens the cockpit on a terminal; piped, prints the configuration and mappings. |
+| `status` | The default. Where the two sides disagree, the mappings and the configuration. Opens the cockpit on a terminal; piped, prints one line per file the two sides disagree on, and which way it leans. See [switching machines](switching-machines.md). |
 | `pull` | Mirror -> machine. `--apply` backs up each file it overwrites first. |
 | `push` | Machine -> mirror. |
-| `drift` | One line per file the two sides disagree on, and which way it leans. See [switching machines](switching-machines.md). |
-| `mappings` | One line per mapping: flags, scope, path, destination (`-` when it is the path again under the other root). |
 | `watch` | Syncs machine -> mirror live as files change, until `ctrl+c`. |
 | `setup` | Writes a starter configuration, or with `--source <path>` a pointer at one in your dotfiles repository. Never replaces an existing file. |
 | `palette` | The colours the screen is drawn with at this terminal's depth. |
 
-`drift`, `mappings` and `palette` take `--json`.
+`status`, `push`, `pull` and `palette` take `--json`; [driving dotsync from an agent](agents.md) describes the documents.
 
 ## Narrowing a run to some files
 
@@ -33,7 +31,7 @@ dotsync push '*.lua'                    # preview only the Lua files
 
 ## Flags of `push`, `pull`, `status` and `watch`
 
-`push` and `pull` take every flag below. `status`, and so `dotsync` alone, takes `--config`, `--verbose`, `--fetch` and `--no-tui`; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. A flag follows its command: `dotsync pull --fetch`, never `dotsync --fetch pull`.
+`push` and `pull` take every flag below. `status`, and so `dotsync` alone, takes `--config`, `--fetch`, `--no-tui`, `--json` and `--exit-code`; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. A flag follows its command: `dotsync pull --fetch`, never `dotsync --fetch pull`.
 
 **Running**
 
@@ -53,6 +51,7 @@ dotsync push '*.lua'                    # preview only the Lua files
 | `-v, --verbose` | Every section: options, variables, legends, mappings. |
 | `-q, --quiet` | Drops the differences; also skips the confirmation. |
 | `--diff-content` | A unified diff of each modified file after the differences. |
+| `--json` | One JSON document in place of the lines: the rows of a preview, or what an apply did. Needs `--yes` beside `--apply`, and is refused beside the three flags above. |
 
 ## Scripts and unattended runs
 
@@ -63,10 +62,20 @@ dotsync pull --apply --yes --quiet
 The cockpit never opens, and plain lines are printed instead, when:
 
 - stdout or stdin is not a terminal (a pipe, a redirect, a capture);
-- `--apply`, `--quiet`, `--yes` or `--no-tui` is passed, or `DOTSYNC_NO_TUI` is set;
+- `--apply`, `--quiet`, `--yes`, `--json`, `--exit-code` or `--no-tui` is passed, or `DOTSYNC_NO_TUI` is set;
 - `CI` is set, or `TERM` is unset or `dumb`.
 
-`drift` answers in its exit code: `0` the sides agree, `3` they differ and every file leans one way, `4` at least one file needs you to pick a direction, `1` it could not compare them, a mirror that is not there among the reasons.
+`status` exits `0` whenever it could read. `status --exit-code` answers in its exit code:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | The sides agree. Of any other command: it did what was asked. |
+| `1` | It could not compare them, a mirror that is not there among the reasons. Of any other command: it could not start or finish. |
+| `2` | The command line is not one dotsync accepts. |
+| `3` | The sides differ, and every file leans one way. |
+| `4` | At least one file needs you to pick a direction. |
+
+`dotsync --help` lists the same codes.
 
 ## Watching
 

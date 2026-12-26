@@ -1,7 +1,7 @@
 # Switching machines
 
 After working on another machine, a push or a pull preview shows what differs but not which side is ahead.
-`dotsync` (or `dotsync drift` in a script) answers that file by file.
+`dotsync` answers that file by file, on a terminal and in a script.
 
 ## 1. Update the mirror first
 
@@ -30,11 +30,11 @@ See [using the cockpit](cockpit.md).
 ## In a script
 
 ```sh
-dotsync drift            # <lean> <held-by> <machine path> <mirror path> <reason>
-dotsync drift --json
-dotsync drift --fetch && echo "nothing to sync"
+dotsync status           # <lean> <held-by> <machine path> <mirror path> <reason>
+dotsync status --json
+dotsync status --fetch --exit-code && echo "nothing to sync"
 ```
 
-`drift` exits `0` when the sides agree, `3` when they differ and every file leans one way, `4` when at least one needs a person to pick a direction, and `1` when it could not compare them.
+With `--exit-code`, `status` exits `0` when the sides agree, `3` when they differ and every file leans one way, `4` when at least one needs a person to pick a direction, and `1` when it could not compare them. Without it, `status` exits `0` whenever it could read.
 
 How the read works: [the drift explainer](../architecture/drift.md) and [ADR 0008](../architecture/decisions/0008-classify-drift-against-the-last-synced-content.md).

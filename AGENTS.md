@@ -39,13 +39,13 @@ It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dots
 
 ## Architecture
 
-dotsync is layered so that **the engine computes data and renders nothing**, the single most important rule. Each consumer (the plain line renderer, the cockpit, the headless verbs and the tests) draws the same values. This keeps the cockpit additive and the non-interactive contract intact.
+dotsync is layered so that **the engine computes data and renders nothing**, the single most important rule. Each consumer (the plain line renderer, the cockpit, the JSON documents and the tests) draws the same values. This keeps the cockpit additive and the non-interactive contract intact.
 
 ```
               +-----------+     +--------+     +--------+     +-----------------+
   config ---> |  mapping  | --> | engine | --> |  plan  | --> | run (lines)     | --> stdout
   (TOML)      |           |     | (Diff) |     | drift  |     | cockpit (TUI)   | --> terminal
-              +-----------+     +--------+     +--------+     | cli verbs       |
+              +-----------+     +--------+     +--------+     | JSON documents  |
                                                   |           +-----------------+
                                                   v
                                    transfer, backups, hooks, sync state
@@ -63,11 +63,11 @@ Key modules under `src/`:
 - `plan`: every mapping's changes computed once; applying its rows, all of them or any, which is the one write path; orphans.
 - `drift`, `state`, `repo`: the two-way read, the last-synced record, the mirror as a git repository.
 - `textdiff`: one file's content difference as lines.
-- `run`, `render`, `watch`: the plain line face and the watch daemon.
+- `run`, `render`, `watch`: the plain line face of a push or a pull, its JSON document, and the watch daemon.
 - `outcome`: the labelled block a verb leaves on a terminal when it stops or finishes with no list to show.
 - `ui`: the generated token module, the palette, and dotsync's own components (`ui::INVENTORY`).
 - `cockpit`: the session and snapshot, the app's pure state, the views, the terminal loop, and the watch screen.
-- `cli`: clap, the TTY gate that picks the renderer, the headless verbs and their exit codes.
+- `cli`: clap, the one face a run answers with (the cockpit, the plain lines or a JSON document), the `status` document and the exit codes.
 
 **Parity harness:** `script/parity.sh` runs an older dotsync and this checkout against the same fixtures and diffs the output and the trees each leaves.
 
@@ -110,9 +110,10 @@ dotsync-ds/dist/tokens.toml  ->  design/tokens.toml  ->  UPDATE_TOKENS=1 cargo t
 - `design/tokens.toml` is vendored by `make design`, stamped with the revision it came from. `src/ui/tokens.rs` is generated, and `cargo test --test tokens` fails while it is hand-edited or stale.
 - **No colour or glyph outside the token set**, the person's `[colors]` and `[icons]`, and the plain renderer's fixed defaults. A missing token is a brief to `dotsync-ds`, never a local literal.
 - **A view composes only from a closed inventory**: `cli-ui`'s widgets and the components in `ui::INVENTORY`. A widget every terminal client needs goes to `cli-ds` through its briefs.
-- **Every read the cockpit shows is also a verb** with a stable, field-ordered plain line and `--json`, colour gated on a terminal and on `NO_COLOR`, and an exit code that answers a question about the domain.
+- **Every read the cockpit shows is a key of `status --json`**, and every apply it makes is a `push` or a `pull` with `--json`; no view has a verb of its own, a departure from the shared design system recorded in [ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md). A plain line stays stable and field-ordered, with colour gated on a terminal and on `NO_COLOR`, and an exit code answers a question about the domain.
+- **Under `--json`, stdout holds one document and nothing else**, and a failure is one JSON object on stderr. Whether a run is the cockpit, the lines or the document is decided once, in `main`; no verb asks again.
 - **A read that failed never renders as empty**, and a first run is a setup screen, never a stack trace.
-- **The cockpit never opens** for a pipe, `CI`, `TERM=dumb`, `--no-tui`, `--quiet`, `--yes` or `--apply`.
+- **The cockpit never opens** for a pipe, `CI`, `TERM=dumb`, `--no-tui`, `--quiet`, `--yes`, `--apply`, `--json` or `--exit-code`.
 - A page shows the surface; what the code does is decided here, by a test or a decision record. **Code cites a decision record or a test, never a brief or a design page.**
 
 ### The names the design skills read

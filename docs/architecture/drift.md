@@ -39,15 +39,15 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 **The mirror's repository** is read through the git CLI and never changed. A mirror behind its upstream, with uncommitted files, or ahead of its upstream each become one caveat line. "Behind" is as of the last fetch unless a fetch was asked for.
 
-**The read runs in two stages.** `drift::read` walks the sides and classifies every row the record can, listing the rows that wait on the history in `Drift::unsettled` with the reason *reading the mirror's history*; `drift::settle` answers them through `History` and sorts again. The verbs do both before printing; the cockpit draws the first and lands the second when it arrives.
+**The read runs in two stages.** `drift::read` walks the sides and classifies every row the record can, listing the rows that wait on the history in `Drift::unsettled` with the reason *reading the mirror's history*; `drift::settle` answers them through `History` and sorts again. A piped or `--json` `status` does both before printing; the cockpit draws the first and lands the second when it arrives.
 
-**The same read has two faces.** At a terminal `dotsync` opens on it; `dotsync drift` prints one field-ordered line a file and one a repository, or one JSON object, and exits 0 when the two sides agree, 3 when every difference leans, and 4 when one needs a person.
+**The same read has three faces,** all of them `dotsync status`. At a terminal it opens the cockpit on it. In a pipe it prints one field-ordered line a file and one a repository. Under `--json` the rows, the repositories and the caveats are three keys of one document, beside the mappings and the configuration. It exits 0 whenever it could read; `--exit-code` asks it to answer 0 when the two sides agree, 3 when every difference leans, and 4 when one needs a person ([ADR 0017](decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
 
 ## Failure modes
 
 - **The mirror is not a git repository, or git is not installed** → no repository lines and no fallback; differences with no recorded base are unclassified.
 - **The state file is missing, unreadable or from before a file was copied by hand** → the affected rows read as unclassified or as a conflict. Neither is applied without a person choosing a direction.
-- **One side of a mapping does not exist yet** → every file of the other side is a row, leaning toward the side that lacks it. Each direction is read when its own source exists. When the mirror itself is not there nothing can be compared, and the verb fails with the reason.
+- **One side of a mapping does not exist yet** → every file of the other side is a row, leaning toward the side that lacks it. Each direction is read when its own source exists. When the mirror itself is not there nothing can be compared, and `status` fails with the reason, exiting 1 with or without `--exit-code`.
 - **A mapping is invalid whichever way it is read** (an unset variable, nested paths) → it is skipped here as everywhere; the Mappings view says why.
 - **A mirror rooted at its repository** → git's own directory is never listed as drift.
 - **The remote cannot be reached on a fetch** → the read carries on with what the last fetch knew.
@@ -55,6 +55,6 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 ## See also
 
-- [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md) and [ADR 0013](decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md), the decisions behind this mechanism
+- [ADR 0008](decisions/0008-classify-drift-against-the-last-synced-content.md) and [ADR 0013](decisions/0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md), the decisions behind this mechanism, and [ADR 0017](decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md), which makes `status` its one verb
 - [The TUI cockpit](tui-cockpit.md), which draws the Drift view and applies its rows
-- [Switching machines](../guides/switching-machines.md), the user-facing guide
+- [Switching machines](../guides/switching-machines.md), the user-facing guide, and [driving dotsync from an agent](../guides/agents.md), which reads it as JSON
