@@ -1,5 +1,6 @@
 dotsync  ›  status                 2 push · 2 pull · 1 conflict · 1 differs · � 1 invalid
-┌ 6 files · DRIFT · mappings · config ──────────────────────────────────────────────────┐
+▌ drift 6   mappings 27   config
+┌ 6 files ──────────────────────────────────────────────────────────────────────────────┐
 │  [ ] push       $XDG_CONFIG_HOME/nvim/init.lua   changed here since the last sync     │
 │▌ [ ] push       ~/.zshrc                         changed here since the last sync     │
 │  [ ] pull       $XDG_CONFIG_HOME/tmux/tmux.conf  the mirror changed since the last syn│
