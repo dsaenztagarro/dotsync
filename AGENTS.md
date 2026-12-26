@@ -28,6 +28,16 @@ It is the third implementation of one tool: a Ruby gem (now [`dsaenztagarro/dots
 - **Config:** `toml`, parsed to a dynamic table for the deep-merge, then read into mappings.
 - **Content diff:** `similar`. **Filesystem watch:** `notify`. **Sync state:** `sha2` and `serde_json`.
 
+## Neighbouring repositories
+
+The repositories this one depends on directly, and no others.
+
+| Repository | Checkout | What it is for |
+|---|---|---|
+| `cli-ui` | `~/Code/cli-ui` | the widget crate the cockpit draws with; the build fetches its pinned revision, the checkout is for reading or changing a widget |
+| `cli-ds` | `~/Code/cli-ds` | the shared design system, where each of those widgets is specified before it is built |
+| `dotsync-ds` | `~/Code/dotsync-ds` | dotsync's own design repository, the checkout `make design` vendors from |
+
 ## Common Commands
 
 ```bash
