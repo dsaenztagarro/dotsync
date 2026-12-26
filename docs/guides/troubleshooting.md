@@ -2,9 +2,9 @@
 
 ## What protects your files
 
-- **Preview by default.** `push` and `pull` write no file without `--apply` or a confirmed apply in the cockpit. `--create-dest` alone creates missing directories in a preview too, and `watch` copies to the mirror as files change.
+- **Preview by default.** `push` and `pull` write nothing without `--apply` or a confirmed apply in the cockpit. `watch` copies to the mirror as files change.
 - **Confirmation.** An apply lists the differences, then asks `Continue? [y/N]`, and proceeds only on `y`. `-y/--yes` and `-q/--quiet` skip it; with no differences nothing is asked.
-- **Backups.** A pull with something to change first copies this machine's side to `$XDG_DATA_HOME/dotsync/backups/YYYYMMDDHHMMSS/` (by default under `~/.local/share`): everything the mappings cover for a whole `pull --apply`, only the files it overwrites when you name paths or apply rows in the cockpit. Files a mapping ignores are not in it. The 10 most recent are kept.
+- **Backups.** A pull first copies each file or symlink it will overwrite or remove to `$XDG_DATA_HOME/dotsync/backups/YYYYMMDDHHMMSS/` (by default under `~/.local/share`), at its real path, a symlink as a symlink. A file that cannot be copied there is left as it was and reported. A pull that only adds files makes no backup. The 10 most recent are kept.
 - **Atomic writes.** Files are written to a temporary file and renamed into place, keeping the source's mode. Symlinks are recreated with their target, relative or absolute.
 - **No clobbering.** A file where a directory is, or the reverse, is refused with an error.
 - **One failure does not stop the run.** A transfer error is reported for its mapping, with a hint, and the remaining mappings carry on; so does a failing hook.
@@ -15,8 +15,8 @@ A mapping that cannot run is skipped and listed under **Invalid Paths**, which i
 
 ```
 Invalid Paths (2):
-  ~/dotfiles/.config/foo -> ~/.config/foo
-    destination directory does not exist . fix: --create-dest
+  $NOT_SET/foo -> ~/.config/foo
+    $NOT_SET not set . fix: export it, or define it under [vars]
   ~/dotfiles/missing -> ~/elsewhere
     source does not exist . fix: check config or pull first
 ```
@@ -24,26 +24,43 @@ Invalid Paths (2):
 | Reason | Fix |
 | --- | --- |
 | `source does not exist` | Check the variable it names (`dotsync status` shows each one's value), or `git pull` the mirror so the path exists. |
-| `destination directory does not exist` | Usually a mapping added on another machine. Run with `--create-dest`, or `--apply` without `-y` to be asked per mapping (`y` create, `n` skip, `a` create all remaining, `q` stop asking). |
+| `destination folder does not exist, and no git repository holds it` | Clone the mirror's repository. For a mirror that is no repository, create the folder. |
+| `one side is a file and the other a directory` | Correct the mapping's paths, or remove the side that is wrong. |
 | `source and destination are the same` / `are nested` | Correct the mapping's paths. |
 
 A variable nothing defines also makes its mappings invalid; define it under [`[vars]`](configuration.md#1-say-where-the-mirror-is).
 
 ## Restoring from a backup
 
-A backup holds one entry per mapping, named after the last part of its path on this machine: `nvim` for `~/.config/nvim`, `.zshenv` for `~/.zshenv`, and `.config` for a mapping of the whole `~/.config`.
-Many of those names start with a dot, so list them with `ls -A`, and copy each one back to where it came from:
+A backup holds each file and symlink at its real path, the folders above it spelled without links: with `~/.config` a link to `~/dots/config`, what was at `~/.config/nvim/init.lua` is under `dots/config`. Restoring entry by entry puts each one back, first deleting any link or file that now stands in its place or on the way to it. In one shell, name the backup and define the two steps:
 
 ```sh
-cd ~/.local/share/dotsync/backups/
-ls -A                                                   # the backups, by time
-ls -A YYYYMMDDHHMMSS                                    # what one holds
-
-cp -R YYYYMMDDHHMMSS/nvim/. ~/.config/nvim/             # a mapped folder
-cp YYYYMMDDHHMMSS/.config/git/config ~/.config/git/     # one file of a mapping of ~/.config
+backup=~/.local/share/dotsync/backups/YYYYMMDDHHMMSS
+clear_way() { [ "$1" = / ] && return; clear_way "$(dirname "$1")"; if [ -L "$1" ] || [ -f "$1" ]; then rm -f "$1"; fi; }
+restore() {
+  [ -n "$backup" ] && { [ -L "$backup$1" ] || [ -f "$backup$1" ]; } || { echo "not in this backup: $1" >&2; return 1; }
+  clear_way "$1"
+  [ -d "$1" ] && { echo "a folder is in the way, move it first: $1" >&2; return 1; }
+  mkdir -p "$(dirname "$1")" && cp -PRp "$backup$1" "$1"
+}
 ```
 
-Two mappings whose paths end in the same name share one entry, so check what a folder holds before copying it whole.
+Then restore all of it:
+
+```sh
+(cd "${backup:?}" && find . -type f -o -type l) | while IFS= read -r f; do restore "${f#.}"; done
+```
+
+Or one file, named by its real path, which is what follows the backup's own path in `find "$backup" -type f -o -type l`:
+
+```sh
+restore "$(cd ~ && pwd -P)/.zshenv"
+```
+
+`ls ~/.local/share/dotsync/backups` lists the backups by time. A name that is not there restores nothing.
+
+A backup made by v0.7.0 or earlier holds one entry per mapping instead, named after the last part of its path: `nvim` for `~/.config/nvim`, `.config` for a mapping of the whole `~/.config`.
+List one with `ls -A` and copy each entry back to where it came from.
 
 ## Problems
 
@@ -51,7 +68,7 @@ Two mappings whose paths end in the same name share one entry, so check what a f
 
 **Nothing is applied.** `push` and `pull` preview by default; add `--apply`.
 
-**A script stops at a prompt.** Add `--yes`, and `--create-dest` if destinations may be missing.
+**A script stops at a prompt.** Add `--yes`.
 
 **"Config synced by this run".** A mapping copies the file dotsync read its configuration from, so a rule arrives one run late and a push reverts edits made in the repository. Read the configuration in place with [`source`](configuration.md#source-read-the-configuration-from-the-repository); if the sourced file is itself under a mapping, `ignore` it.
 

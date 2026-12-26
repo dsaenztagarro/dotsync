@@ -4,11 +4,12 @@
 //! included, because they decide which files a configuration moves.
 
 use std::fs;
-use std::io;
+use std::path::Path;
 
 use crate::fnmatch::{fnmatch, has_glob_meta};
-use crate::fsutil::{exists, files_differ, is_dir, is_file};
+use crate::fsutil::{exists, is_dir, is_file};
 use crate::paths::{self, Env};
+use crate::repo;
 
 /// Why a mapping is skipped this run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +20,11 @@ pub enum Invalidity {
     PathsSame,
     PathsNested,
     SrcMissing,
-    DestMissing,
+    /// A file on one side and a directory on the other.
+    KindsDiffer,
+    /// A push to a mirror folder that is not there, with no repository around
+    /// it: a mirror not cloned yet, most likely.
+    MirrorMissing,
 }
 
 impl Invalidity {
@@ -41,9 +46,13 @@ impl Invalidity {
                 "source does not exist".to_string(),
                 "check config or pull first",
             ),
-            Invalidity::DestMissing => (
-                "destination directory does not exist".to_string(),
-                "--create-dest",
+            Invalidity::KindsDiffer => (
+                "one side is a file and the other a directory".to_string(),
+                "check config",
+            ),
+            Invalidity::MirrorMissing => (
+                "destination folder does not exist, and no git repository holds it".to_string(),
+                "clone the mirror, or create the folder",
             ),
             Invalidity::PathsSame => (
                 "source and destination are the same".to_string(),
@@ -76,6 +85,8 @@ pub struct Attributes {
     pub force: bool,
     pub hooks: Vec<String>,
     pub sync_type: Option<String>,
+    /// The destination is the mirror's side, which a sync never founds.
+    pub to_mirror: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -94,12 +105,12 @@ impl Mapping {
     pub fn new(attrs: Attributes, env: &Env) -> Mapping {
         let src = paths::sanitize_path(&attrs.src, env);
         let dest = paths::sanitize_path(&attrs.dest, env);
-        // Each filter entry stands for the path under the source and the path
-        // under the destination, so one predicate serves both sides.
-        let expand = |entries: &[String]| -> Vec<String> {
+        // A filter entry is held as the path inside the mapping, whichever side
+        // it is read on, so no character of a root is taken for a glob.
+        let inside = |entries: &[String]| -> Vec<String> {
             entries
                 .iter()
-                .flat_map(|entry| [paths::join(&src, entry), paths::join(&dest, entry)])
+                .map(|entry| paths::clean(&format!("/{entry}")))
                 .collect()
         };
         let mut unset = paths::unset_vars(&attrs.src, env);
@@ -115,8 +126,8 @@ impl Mapping {
                 .map(|(_, base)| paths::sanitize_path(base, env))
         });
         Mapping {
-            ignores: expand(&attrs.ignore),
-            only: expand(&attrs.only),
+            ignores: inside(&attrs.ignore),
+            only: inside(&attrs.only),
             src,
             dest,
             unset,
@@ -180,22 +191,6 @@ impl Mapping {
         }
     }
 
-    pub fn directories(&self) -> bool {
-        is_dir(&self.src) && is_dir(&self.dest)
-    }
-
-    pub fn files(&self) -> bool {
-        self.files_present() || self.file_present_in_src_only()
-    }
-
-    pub fn files_present(&self) -> bool {
-        is_file(&self.src) && is_file(&self.dest)
-    }
-
-    pub fn file_present_in_src_only(&self) -> bool {
-        is_file(&self.src) && !exists(&self.dest) && is_dir(&paths::dir_name(&self.dest))
-    }
-
     pub fn valid(&self) -> bool {
         self.invalidity().is_none()
     }
@@ -209,97 +204,75 @@ impl Mapping {
         if self.src == self.dest {
             return Some(Invalidity::PathsSame);
         }
-        if self.dest.starts_with(&format!("{}/", self.src))
-            || self.src.starts_with(&format!("{}/", self.dest))
-        {
+        // Judged by the real paths too: a root that is a link is followed, and
+        // `force` would remove a source that its destination holds.
+        let nested =
+            |a: &str, b: &str| paths::is_parent_or_same(a, b) || paths::is_parent_or_same(b, a);
+        let (src, dest) = (real_path(&self.src), real_path(&self.dest));
+        if nested(&self.src, &self.dest) || (src != dest && nested(&src, &dest)) {
             return Some(Invalidity::PathsNested);
-        }
-        if self.directories() || self.files() {
-            return None;
         }
         if !exists(&self.src) {
             return Some(Invalidity::SrcMissing);
         }
-        Some(Invalidity::DestMissing)
-    }
-
-    /// Whether the only thing wrong is a destination `mkdir -p` would fix.
-    pub fn dest_creatable(&self) -> bool {
-        if self.invalidity() != Some(Invalidity::DestMissing) {
-            return false;
-        }
-        if is_dir(&self.src) {
-            !exists(&self.dest)
-        } else if is_file(&self.src) {
-            !exists(&self.dest) && !exists(&paths::dir_name(&self.dest))
-        } else {
-            false
-        }
-    }
-
-    pub fn create_dest(&self) -> io::Result<()> {
-        if is_dir(&self.src) {
-            fs::create_dir_all(&self.dest)
-        } else {
-            fs::create_dir_all(paths::dir_name(&self.dest))
-        }
-    }
-
-    pub fn file_changed(&self) -> io::Result<bool> {
-        if !self.files_present() {
-            return Ok(false);
-        }
-        files_differ(&self.src, &self.dest)
-    }
-
-    pub fn backup_possible(&self) -> bool {
-        self.valid() && exists(&self.dest)
-    }
-
-    pub fn backup_basename(&self) -> Option<String> {
-        if !self.valid() {
-            return None;
-        }
         if !exists(&self.dest) {
-            return Some(paths::dir_name(&self.dest));
+            // A file going into a folder that is there founds nothing, and a
+            // home folder kept in git is not the mirror's repository.
+            let founds_nothing = is_file(&self.src) && is_dir(&paths::dir_name(&self.dest));
+            let cloned = repo::nearest_holding_git(&dest)
+                .is_some_and(|holder| self.env.home().map(|home| real_path(&home)) != Some(holder));
+            let refused = self.attrs.to_mirror && !founds_nothing && !cloned;
+            return refused.then_some(Invalidity::MirrorMissing);
         }
-        Some(paths::base_name(&self.dest))
+        let alike = (is_dir(&self.src) && is_dir(&self.dest))
+            || (is_file(&self.src) && is_file(&self.dest));
+        (!alike).then_some(Invalidity::KindsDiffer)
+    }
+
+    /// `path`, on either side, as the path inside the mapping; `/` is its root.
+    fn inside<'a>(&self, path: &'a str) -> &'a str {
+        [&self.src, &self.dest]
+            .into_iter()
+            .filter_map(|root| path.strip_prefix(root.as_str()))
+            .find(|rel| rel.is_empty() || rel.starts_with('/'))
+            .map_or(path, |rel| if rel.is_empty() { "/" } else { rel })
     }
 
     /// Whether `path` is inside an `only` entry.
     pub fn include(&self, path: &str) -> bool {
-        if !self.has_inclusions() || path == self.src {
-            return true;
-        }
-        self.only.iter().any(|only| inclusion_matches(only, path))
+        let path = self.inside(path);
+        !self.has_inclusions() || path == "/" || self.only.iter().any(|only| covers(only, path))
     }
 
     /// Whether `path` is inside an `only` entry or an ancestor of one, so a
     /// walk descends into the parents of an included file.
     pub fn bidirectional_include(&self, path: &str) -> bool {
-        if !self.has_inclusions() || path == self.src {
-            return true;
-        }
-        self.only
-            .iter()
-            .any(|only| inclusion_matches(only, path) || inclusion_is_ancestor(path, only))
+        self.include(path)
+            || self
+                .only
+                .iter()
+                .any(|only| inclusion_is_ancestor(self.inside(path), only))
     }
 
-    /// A raw prefix test, as the Ruby original's is: an entry `/a/foo` also
-    /// ignores `/a/foobar`. The boundary-aware filter is the diff engine's.
+    /// Whether an `ignore` entry takes in `path` or a folder it is in. A
+    /// sibling that only shares an entry's prefix is not taken in.
     pub fn ignore(&self, path: &str) -> bool {
-        self.ignores.iter().any(|ignore| path.starts_with(ignore))
+        let path = self.inside(path);
+        Path::new(path)
+            .ancestors()
+            .filter_map(Path::to_str)
+            .filter(|above| *above != "/")
+            .any(|above| self.ignores.iter().any(|ignore| covers(ignore, above)))
     }
 
     pub fn skip(&self, path: &str) -> bool {
         self.ignore(path) || !self.include(path)
     }
 
-    pub fn should_prune_directory(&self, path: &str) -> bool {
-        if self.ignore(path) {
-            return true;
-        }
-        self.has_inclusions() && !self.bidirectional_include(path)
+    /// Whether neither `path` nor anything under it belongs to this mapping,
+    /// so a walk of either side leaves it out whole.
+    pub fn outside(&self, path: &str) -> bool {
+        self.ignore(path) || !self.bidirectional_include(path)
     }
 
     /// The single-file mapping for `path` under the source, which is what a
@@ -335,6 +308,7 @@ impl Mapping {
             Attributes {
                 src: self.attrs.dest.clone(),
                 dest: self.attrs.src.clone(),
+                to_mirror: !self.attrs.to_mirror,
                 ..self.attrs.clone()
             },
             &self.env,
@@ -342,11 +316,25 @@ impl Mapping {
     }
 }
 
-fn inclusion_matches(inclusion: &str, path: &str) -> bool {
-    if has_glob_meta(inclusion) {
-        return fnmatch(inclusion, path);
-    }
-    paths::is_parent_or_same(inclusion, path)
+/// `path` with every link in it resolved, down to the last folder that is
+/// there; what does not exist yet follows as written.
+fn real_path(path: &str) -> String {
+    let path = Path::new(path);
+    path.ancestors()
+        .find_map(|above| {
+            let real = fs::canonicalize(above).ok()?;
+            let rest = path.strip_prefix(above).ok()?;
+            Some(paths::join(
+                &real.to_string_lossy(),
+                &rest.to_string_lossy(),
+            ))
+        })
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Whether a filter `entry`, a path or a glob, takes in `path`.
+fn covers(entry: &str, path: &str) -> bool {
+    paths::is_parent_or_same(entry, path) || (has_glob_meta(entry) && fnmatch(entry, path))
 }
 
 fn inclusion_is_ancestor(path: &str, inclusion: &str) -> bool {
@@ -359,7 +347,6 @@ fn inclusion_is_ancestor(path: &str, inclusion: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use tempfile::TempDir;
 
     struct Tree {
@@ -401,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_whose_destination_folder_exists_is_valid_before_its_first_sync() {
+    fn a_file_is_valid_before_its_first_sync() {
         let tree = Tree::new();
         fs::write(tree.dir.path().join("src/f"), "x").unwrap();
         let mapping = Mapping::new(
@@ -413,7 +400,6 @@ mod tests {
             &tree.env(),
         );
         assert!(mapping.valid());
-        assert!(mapping.file_present_in_src_only());
     }
 
     #[test]
@@ -445,29 +431,67 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_source_and_a_missing_destination_are_told_apart() {
+    fn a_missing_destination_is_valid_and_a_missing_source_or_a_file_meeting_a_directory_is_not() {
         let tree = Tree::new();
-        let no_src = Mapping::new(
-            Attributes {
-                src: tree.path("gone"),
-                dest: tree.path("dest"),
-                ..Attributes::default()
-            },
-            &tree.env(),
+        fs::write(tree.dir.path().join("src/f"), "x").unwrap();
+        let invalidity = |src: &str, dest: &str| {
+            Mapping::new(
+                Attributes {
+                    src: tree.path(src),
+                    dest: tree.path(dest),
+                    ..Attributes::default()
+                },
+                &tree.env(),
+            )
+            .invalidity()
+        };
+        assert_eq!(invalidity("src", "new/dest"), None);
+        assert_eq!(invalidity("src/f", "new/dest/f"), None);
+        assert_eq!(invalidity("gone", "dest"), Some(Invalidity::SrcMissing));
+        assert_eq!(invalidity("src/f", "dest"), Some(Invalidity::KindsDiffer));
+        assert_eq!(invalidity("dest", "src/f"), Some(Invalidity::KindsDiffer));
+    }
+
+    #[test]
+    fn a_push_never_founds_a_mirror_that_is_not_there() {
+        let tree = Tree::new();
+        let invalidity = |dest: &str, to_mirror: bool| {
+            Mapping::new(
+                Attributes {
+                    src: tree.path("src"),
+                    dest: tree.path(dest),
+                    to_mirror,
+                    ..Attributes::default()
+                },
+                &tree.env(),
+            )
+            .invalidity()
+        };
+        let missing = Some(Invalidity::MirrorMissing);
+        assert_eq!(invalidity("dotfiles/config/nvim", true), missing);
+        assert_eq!(invalidity("dotfiles/config/nvim", false), None, "a pull");
+        assert_eq!(
+            invalidity("dotfiles", true),
+            missing,
+            "the clone goes there"
         );
-        let no_dest = Mapping::new(
+        fs::create_dir_all(tree.path("dotfiles/.git")).unwrap();
+        assert_eq!(invalidity("dotfiles/config/nvim", true), None, "cloned");
+        fs::create_dir_all(tree.path("dotfiles/mac")).unwrap();
+        std::os::unix::fs::symlink(tree.path("dotfiles/mac"), tree.path("dot")).unwrap();
+        assert_eq!(invalidity("dot/nvim", true), None, "a link into the clone");
+        let home = tree.env().home().unwrap();
+        fs::create_dir_all(format!("{home}/.git")).unwrap();
+        let in_home = Mapping::new(
             Attributes {
                 src: tree.path("src"),
-                dest: tree.path("new/dest"),
+                dest: format!("{home}/other/nvim"),
+                to_mirror: true,
                 ..Attributes::default()
             },
             &tree.env(),
         );
-        assert_eq!(no_src.invalidity(), Some(Invalidity::SrcMissing));
-        assert_eq!(no_dest.invalidity(), Some(Invalidity::DestMissing));
-        assert!(no_dest.dest_creatable());
-        no_dest.create_dest().unwrap();
-        assert!(no_dest.valid());
+        assert_eq!(in_home.invalidity(), missing, "a home folder kept in git");
     }
 
     #[test]
@@ -485,7 +509,6 @@ mod tests {
             mapping.invalidity(),
             Some(Invalidity::VarUnset(vec!["NOT_SET_ANYWHERE".to_string()]))
         );
-        assert!(!mapping.dest_creatable());
     }
 
     #[test]
@@ -514,7 +537,7 @@ mod tests {
         assert!(mapping.bidirectional_include(&tree.path("src/conf")));
         assert!(mapping.bidirectional_include(&tree.path("src/conf/app")));
         assert!(!mapping.bidirectional_include(&tree.path("src/other")));
-        assert!(mapping.should_prune_directory(&tree.path("src/other")));
+        assert!(mapping.outside(&tree.path("src/other")));
     }
 
     #[test]
@@ -527,11 +550,11 @@ mod tests {
     }
 
     #[test]
-    fn an_ignore_entry_is_a_raw_prefix() {
+    fn an_ignore_entry_covers_what_is_under_it_and_no_sibling_sharing_its_prefix() {
         let tree = Tree::new();
         let mapping = tree.mapping(&[], &["cache"]);
         assert!(mapping.ignore(&tree.path("src/cache/x")));
-        assert!(mapping.ignore(&tree.path("src/cachefoo")));
+        assert!(!mapping.ignore(&tree.path("src/cachefoo")));
         assert!(!mapping.ignore(&tree.path("src/other")));
         assert!(mapping.skip(&tree.path("dest/cache")));
     }

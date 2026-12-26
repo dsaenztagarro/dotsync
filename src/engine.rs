@@ -5,6 +5,7 @@
 //! computes and renders nothing.
 
 use std::collections::HashSet;
+use std::fs;
 use std::io;
 
 use crate::fsutil::{self, Walk, exists, files_differ, is_dir, is_file};
@@ -69,13 +70,14 @@ impl Diff {
     }
 }
 
+/// What applying `mapping` would change; nothing for one that is invalid.
 pub fn diff(mapping: &Mapping) -> io::Result<Diff> {
-    if mapping.directories() {
-        diff_directories(mapping)
-    } else if mapping.files() {
-        diff_files(mapping)
-    } else {
+    if !mapping.valid() {
         Ok(Diff::default())
+    } else if is_dir(mapping.src()) {
+        diff_directories(mapping)
+    } else {
+        diff_files(mapping)
     }
 }
 
@@ -84,46 +86,49 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
     let mut source_index: HashSet<String> = HashSet::new();
     let mut found: Vec<(Kind, String, bool)> = Vec::new();
 
-    fsutil::walk(src, &mut |path, directory| {
-        if !mapping.bidirectional_include(path) {
-            return Ok(if directory {
-                Walk::SkipDir
-            } else {
-                Walk::Continue
-            });
+    fsutil::walk(src, &mut |path, _| {
+        if mapping.outside(path) {
+            return Ok(Walk::SkipDir);
         }
         source_index.insert(path.to_string());
         let rel = rel_path(src, path);
         let dest_path = paths::join(dest, &rel);
-        if !exists(&dest_path) {
+        let links = (fs::read_link(path), fs::read_link(&dest_path));
+        if let (false, (Ok(from), Ok(to))) = (rel.is_empty(), links) {
+            // Two links are compared as links, wherever they lead. The roots
+            // are followed instead: they name the folders to compare.
+            if from != to {
+                found.push((Kind::Modified, rel, false));
+            }
+        } else if !exists(&dest_path) {
             found.push((Kind::Added, rel, is_dir(path)));
-        } else if is_file(path) && is_file(&dest_path) && files_differ(path, &dest_path)? {
+        } else if is_file(path) && (!is_file(&dest_path) || files_differ(path, &dest_path)?) {
             found.push((Kind::Modified, rel, false));
         }
         Ok(Walk::Continue)
     })?;
 
-    if mapping.force() {
+    if mapping.force() && exists(dest) {
         fsutil::walk(dest, &mut |path, directory| {
             let rel = rel_path(dest, path);
             if rel.is_empty() {
                 return Ok(Walk::Continue);
             }
             let src_path = paths::join(src, &rel);
-            if directory && mapping.should_prune_directory(&src_path) {
+            if mapping.outside(&src_path) {
                 return Ok(Walk::SkipDir);
             }
-            if !mapping.skip(&src_path) && !source_index.contains(&src_path) {
+            // What the walk of the source passed over, a pipe say, is still there.
+            let gone = !source_index.contains(&src_path) && !fsutil::is_special(&src_path);
+            if mapping.include(&src_path) && gone {
                 found.push((Kind::Removed, rel, directory));
             }
             Ok(Walk::Continue)
         })?;
     }
 
-    let ignores = mapping.original_ignores();
     let mut changes: Vec<Change> = found
         .into_iter()
-        .filter(|(_, rel, _)| !ignored(rel, ignores))
         .map(|(kind, rel, directory)| Change {
             kind,
             display: paths::join(mapping.original_dest(), &rel),
@@ -138,9 +143,9 @@ fn diff_directories(mapping: &Mapping) -> io::Result<Diff> {
 }
 
 fn diff_files(mapping: &Mapping) -> io::Result<Diff> {
-    let kind = if mapping.file_present_in_src_only() {
+    let kind = if !exists(mapping.dest()) {
         Kind::Added
-    } else if mapping.file_changed()? {
+    } else if files_differ(mapping.src(), mapping.dest())? {
         Kind::Modified
     } else {
         return Ok(Diff::default());
@@ -164,20 +169,11 @@ fn rel_path(base: &str, path: &str) -> String {
         .to_string()
 }
 
-/// Boundary-aware, unlike `Mapping::ignore`: an entry ignores itself and what
-/// is inside it, never a sibling that shares its prefix.
-fn ignored(rel: &str, ignores: &[String]) -> bool {
-    ignores
-        .iter()
-        .any(|ignore| rel == ignore || rel.starts_with(&format!("{ignore}/")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mapping::Attributes;
     use crate::paths::Env;
-    use std::fs;
 
     struct Tree {
         _dir: tempfile::TempDir,

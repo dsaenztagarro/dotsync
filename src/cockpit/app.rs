@@ -1031,7 +1031,6 @@ pub(crate) mod tests {
                 options: Options::default(),
                 filter: Filter::default(),
                 palette: Palette::plain(),
-                created: Vec::new(),
             }
         }
         pub fn app(&self, command: &str) -> (Session, App) {

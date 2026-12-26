@@ -6,6 +6,7 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fsutil::exists;
 use crate::paths;
 
 #[derive(Serialize, Deserialize, Default)]
@@ -42,13 +43,12 @@ impl Manifest {
         fs::write(&self.path, text)
     }
 
-    /// The recorded files `current` no longer holds, as destination paths.
+    /// The recorded files `current` no longer holds and the destination does.
     pub fn orphans(&self, current: &[String]) -> Vec<String> {
         let current: HashSet<&String> = current.iter().collect();
         self.read()
-            .iter()
-            .filter(|file| !current.contains(file))
-            .map(|file| paths::join(&self.dest, file))
+            .into_iter()
+            .filter(|file| !current.contains(file) && exists(&paths::join(&self.dest, file)))
             .collect()
     }
 }
@@ -61,12 +61,15 @@ mod tests {
     fn a_recorded_file_the_current_set_lacks_is_an_orphan_at_the_destination() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
-        let manifest = Manifest::new("/dest", "xdg_config--nvim/lua", root);
+        fs::write(format!("{root}/b"), "x").unwrap();
+        let manifest = Manifest::new(root, "xdg_config--nvim/lua", &format!("{root}/kept"));
         assert!(manifest.orphans(&[]).is_empty());
 
-        manifest.write(&["b".to_string(), "a".to_string()]).unwrap();
+        manifest
+            .write(&["b".to_string(), "a".to_string(), "deleted".to_string()])
+            .unwrap();
 
-        assert_eq!(manifest.read(), ["a", "b"]);
-        assert_eq!(manifest.orphans(&["a".to_string()]), ["/dest/b"]);
+        assert_eq!(manifest.read(), ["a", "b", "deleted"]);
+        assert_eq!(manifest.orphans(&["a".to_string()]), ["b"]);
     }
 }

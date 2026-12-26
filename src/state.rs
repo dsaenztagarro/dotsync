@@ -11,6 +11,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::fsutil::is_file;
 use crate::paths;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,7 +84,12 @@ impl SyncState {
     }
 }
 
+/// The SHA-256 of a regular file's content. Anything else is refused unopened:
+/// a link can lead to a pipe, and reading one blocks for ever.
 pub fn hash_file(path: &str) -> io::Result<String> {
+    if !is_file(path) {
+        return Err(io::Error::other("not a regular file"));
+    }
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];

@@ -74,6 +74,9 @@ fn read(path: Option<&str>) -> Side {
     let Ok(meta) = fs::metadata(path) else {
         return Side::Absent;
     };
+    if !meta.is_file() {
+        return Side::Described("not a regular file".to_string());
+    }
     if meta.len() > MAX_BYTES {
         return Side::Described(format!("{} bytes, too large to show", meta.len()));
     }

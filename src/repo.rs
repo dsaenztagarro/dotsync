@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
+use crate::fsutil::is_file;
 use crate::paths;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,7 +108,7 @@ impl Roots {
 
 /// The nearest of `dir` and its ancestors holding a `.git`, the directory
 /// git's own discovery stops at.
-fn nearest_holding_git(dir: &str) -> Option<String> {
+pub fn nearest_holding_git(dir: &str) -> Option<String> {
     Path::new(dir)
         .ancestors()
         .find(|dir| dir.join(".git").exists())
@@ -175,10 +176,14 @@ pub fn blobs_of(root: &str, files: &[&str]) -> Vec<Option<String>> {
     let one_by_one = || {
         files
             .iter()
-            .map(|file| git(root, &["hash-object", file]))
+            // git would block on a pipe, or on a link that leads to one.
+            .map(|file| is_file(file).then(|| git(root, &["hash-object", file]))?)
             .collect()
     };
-    if files.iter().any(|file| file.contains('\n')) {
+    if files
+        .iter()
+        .any(|file| file.contains('\n') || !is_file(file))
+    {
         return one_by_one();
     }
     let input: String = files.iter().map(|file| format!("{file}\n")).collect();

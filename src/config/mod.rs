@@ -160,15 +160,12 @@ impl Config {
                     Attributes {
                         src: string(entry, "src"),
                         dest: string(entry, "dest"),
-                        force: boolean(entry, "force"),
-                        ignore: strings(entry.get("ignore")),
-                        only: strings(entry.get("only")),
                         hooks: strings(
                             entry
                                 .get("hooks")
                                 .and_then(|h| h.get(self.direction.hook_key())),
                         ),
-                        sync_type: None,
+                        ..shared(entry, self.direction)
                     },
                     &self.env,
                 )
@@ -201,11 +198,8 @@ impl Config {
                 Attributes {
                     src,
                     dest,
-                    force: boolean(entry, "force"),
-                    ignore: strings(entry.get("ignore")),
-                    only: strings(entry.get("only")),
                     hooks: hooks(entry),
-                    sync_type: None,
+                    ..shared(entry, direction)
                 },
                 &self.env,
             ));
@@ -225,11 +219,9 @@ impl Config {
                     Attributes {
                         src,
                         dest,
-                        force: boolean(entry, "force"),
-                        ignore: strings(entry.get("ignore")),
-                        only: strings(entry.get("only")),
                         hooks: hooks(entry),
                         sync_type: Some(name.to_string()),
+                        ..shared(entry, direction)
                     },
                     &self.env,
                 ));
@@ -446,6 +438,17 @@ fn string(entry: &Table, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// What every kind of mapping entry says the same way.
+fn shared(entry: &Table, direction: Direction) -> Attributes {
+    Attributes {
+        force: boolean(entry, "force"),
+        ignore: strings(entry.get("ignore")),
+        only: strings(entry.get("only")),
+        to_mirror: direction == Direction::Push,
+        ..Attributes::default()
+    }
 }
 
 fn boolean(entry: &Table, key: &str) -> bool {

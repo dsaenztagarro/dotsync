@@ -35,6 +35,6 @@ dotsync drift --json
 dotsync drift --fetch && echo "nothing to sync"
 ```
 
-`drift` exits `0` when the sides agree, `3` when they differ and every file leans one way, and `4` when at least one needs a person to pick a direction.
+`drift` exits `0` when the sides agree, `3` when they differ and every file leans one way, `4` when at least one needs a person to pick a direction, and `1` when it could not compare them.
 
 How the read works: [the drift explainer](../architecture/drift.md) and [ADR 0008](../architecture/decisions/0008-classify-drift-against-the-last-synced-content.md).

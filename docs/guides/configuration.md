@@ -99,8 +99,8 @@ These apply when the source is a directory, in both directions.
 - **`force = true`** removes files in the destination that the source does not have, so the destination mirrors the source.
   With `only`, just the files `only` selects are managed; the rest are left alone.
 - **`only = [...]`** transfers just these relative paths or globs from the source, creating parent directories as needed: `["nvim", "zsh"]`, `["bundle/config", "ghc/ghci.conf"]`, `["local.*.plist"]`.
-  On a pull, a file an earlier pull placed that `only` no longer selects is removed as an **orphan** (not under `force`, which already mirrors the whole directory).
-- **`ignore = [...]`** excludes relative paths or globs.
+  On a pull, a file an earlier pull placed that `only` no longer selects is removed as an **orphan** (not under `force`, which already mirrors the whole directory, nor a file `ignore` covers or another mapping selects).
+- **`ignore = [...]`** excludes relative paths, with everything under them, or globs. `cache` does not cover `cachet`; `cache*` covers both.
   When `only` and `ignore` both match a path, `ignore` wins.
 
 Globs support `*`, `?` and `[charset]`, and mix freely with exact paths.
@@ -207,7 +207,7 @@ diff_removals      = 88
 ```
 
 Without `[colors]`, the cockpit takes the design system's colours and the plain output the defaults above.
-The change colours are never written to a pipe, nor when `NO_COLOR` is set; the variable names in the plain mappings table and invalid paths are coloured even then.
+Colour is never written to a pipe, nor when `NO_COLOR` is set.
 
 ## Rules worth knowing
 

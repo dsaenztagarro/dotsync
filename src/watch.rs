@@ -2,7 +2,6 @@
 //! moment it changes, until interrupted. It never asks a question, and a
 //! removal is reported, never propagated.
 
-use std::io::BufRead;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -133,36 +132,17 @@ impl Listening {
 /// The plain stream's line for one report.
 fn say(log: &mut Logger, happened: &Happened) {
     match happened {
-        Happened::Copied { src, dest } => log.info(
-            &format!(
-                "Copied file: {} → {}",
-                paths::colorize_env_vars(src),
-                paths::colorize_env_vars(dest)
-            ),
-            "",
-        ),
+        Happened::Copied { src, dest } => log.info(&format!("Copied file: {} → {}", src, dest), ""),
         Happened::CopyFailed { cause, .. } => log.error(&format!("Copy failed: {cause}")),
         Happened::Removed { path, .. } => log.info(&format!("File removed: {path}"), ""),
         Happened::WatchError { cause } => log.error(&format!("Watch error: {cause}")),
     }
 }
 
-pub fn watch(
-    config: &Config,
-    log: &mut Logger,
-    icons: &Icons,
-    options: &Options,
-    stdin: &mut dyn BufRead,
-) -> Result<()> {
-    let options = Options {
-        non_interactive: true,
-        ..options.clone()
-    };
+pub fn watch(config: &Config, log: &mut Logger, icons: &Icons, options: &Options) -> Result<()> {
     let mappings = config.mappings();
-    let sections = Sections::of(&options);
+    let sections = Sections::of(options);
 
-    let created = run::ensure_destinations(&mappings, &options, log, stdin);
-    run::show_created(log, &created);
     if sections.legend {
         run::show_mappings_legend(log, icons);
     }
@@ -211,7 +191,7 @@ fn changed(targets: &[Target], path: &str, state: &mut SyncState) -> Vec<Happene
         let one = match &target.only_name {
             Some(name) if paths::base_name(path) == *name => target.mapping.clone(),
             Some(_) => continue,
-            None if target.mapping.ignore(path) => continue,
+            None if target.mapping.skip(path) => continue,
             None => target.mapping.apply_to(path),
         };
         // An editor reports one save several times; the copies after the
@@ -219,7 +199,7 @@ fn changed(targets: &[Target], path: &str, state: &mut SyncState) -> Vec<Happene
         if is_file(one.dest()) && !files_differ(one.src(), one.dest()).unwrap_or(true) {
             continue;
         }
-        match transfer::run(&one, None) {
+        match transfer::copy_file(one.src(), one.dest()) {
             Ok(()) => {
                 happened.push(Happened::Copied {
                     src: one.original_src().to_string(),
@@ -256,4 +236,43 @@ fn removed(targets: &[Target], path: &str) -> Option<Happened> {
         path: path.to_string(),
         display,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mapping::Attributes;
+    use crate::paths::Env;
+
+    #[test]
+    fn a_change_outside_only_or_inside_an_ignored_folder_is_never_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = root.to_str().unwrap();
+        let mapping = Mapping::new(
+            Attributes {
+                src: format!("{root}/local"),
+                dest: format!("{root}/mirror"),
+                only: vec!["git".to_string()],
+                ignore: vec!["git/secret?".to_string()],
+                ..Attributes::default()
+            },
+            &Env::fixed([("HOME", root.to_string())]),
+        );
+        let targets = [Target {
+            mapping,
+            base: format!("{root}/local"),
+            only_name: None,
+        }];
+        let mut state = SyncState::load(&format!("{root}/state.json"));
+        let mut copied = |rel: &str| {
+            let path = format!("{root}/local/{rel}");
+            std::fs::create_dir_all(paths::dir_name(&path)).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            !changed(&targets, &path, &mut state).is_empty()
+        };
+        assert!(copied("git/config"));
+        assert!(!copied("gh/hosts.yml"));
+        assert!(!copied("git/secret1/key"));
+    }
 }

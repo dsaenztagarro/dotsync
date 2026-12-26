@@ -15,7 +15,6 @@ use crate::plan::{self, Filter, Plan};
 use crate::render::{Colors, Icons, Logger};
 use crate::state::SyncState;
 use crate::textdiff;
-use crate::transfer;
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -24,7 +23,6 @@ pub struct Options {
     pub yes: bool,
     pub quiet: bool,
     pub verbose: bool,
-    pub create_dest: bool,
     pub force_hooks: bool,
     pub legend: bool,
     pub show_mappings: bool,
@@ -33,8 +31,6 @@ pub struct Options {
     pub only_config: bool,
     pub only_mappings: bool,
     pub diff_content: bool,
-    /// Watch honours `--create-dest` and never asks.
-    pub non_interactive: bool,
 }
 
 /// Which sections a run prints.
@@ -84,8 +80,6 @@ impl Run<'_> {
         if sections.env_vars {
             self.show_env_vars(&mappings);
         }
-        let created = ensure_destinations(&mappings, &self.options, &mut self.log, self.stdin);
-        show_created(&mut self.log, &created);
         if sections.legend {
             show_mappings_legend(&mut self.log, &self.icons);
         }
@@ -123,11 +117,7 @@ impl Run<'_> {
         {
             return Ok(());
         }
-        if self.filter.is_empty() {
-            self.apply_whole(&plan);
-        } else {
-            self.apply_selected(&plan);
-        }
+        self.apply(&plan);
         self.log.action(match self.direction {
             Direction::Pull => "Mappings pulled",
             Direction::Push => "Mappings pushed",
@@ -180,8 +170,8 @@ impl Run<'_> {
             self.log.plain(&format!("  {}", reference.config_file));
             self.log.gray(&format!(
                 "    via {} → {}",
-                paths::colorize_env_vars(reference.mapping.original_src()),
-                paths::colorize_env_vars(reference.mapping.original_dest())
+                reference.mapping.original_src(),
+                reference.mapping.original_dest()
             ));
             for line in self_reference_words(reference.role) {
                 self.log.gray(&format!("    {line}"));
@@ -280,90 +270,34 @@ impl Run<'_> {
         answer.trim().eq_ignore_ascii_case("y")
     }
 
-    fn apply_whole(&mut self, plan: &Plan) {
-        let valid: Vec<&Mapping> = plan
-            .mappings
-            .iter()
-            .zip(&plan.diffs)
-            .filter_map(|(mapping, diff)| diff.as_ref().map(|_| mapping))
-            .collect();
+    fn apply(&mut self, plan: &Plan) {
         let mut state = SyncState::load(&self.config.state_path());
-
-        if self.direction == Direction::Pull && plan.has_differences() {
-            let root = plan::new_backup_root(self.config);
-            if plan::backup_mappings(&valid, &root) {
-                self.log.action("Backup created:");
-                self.log.plain(&format!("  {root}"));
-                let purged = plan::purge_old_backups(self.config);
-                if !purged.is_empty() {
-                    self.log.action("Oldest backup deleted:");
-                    for backup in purged {
-                        self.log.plain(&format!("  {backup}"));
-                    }
-                }
-            }
-        }
-
-        if plan.has_differences() {
-            for (mapping, diff) in plan.mappings.iter().zip(&plan.diffs) {
-                let Some(diff) = diff.as_ref().filter(|diff| diff.any()) else {
-                    continue;
-                };
-                let removals: Vec<String> =
-                    diff.of(Kind::Removed).map(|c| c.dest.clone()).collect();
-                match transfer::run(mapping, Some(&removals)) {
-                    Ok(()) => {
-                        for change in diff.of(Kind::Removed) {
-                            plan::record_synced(&mut state, self.direction, change);
-                        }
-                        plan::observe_synced(&mut state, self.direction, mapping);
-                    }
-                    Err(error) => {
-                        let (headline, advice) = error.report();
-                        self.log.error(&headline);
-                        if let Some(advice) = advice {
-                            self.log.info(advice, "");
-                        }
-                    }
-                }
-            }
-            if self.direction == Direction::Pull {
-                for orphan in plan::cleanup_orphans(&valid, &self.config.manifests_root()) {
-                    self.log.log(
-                        &format!("{}{orphan}", self.icons.removed),
-                        self.colors.removals.or(Some(88)),
-                        false,
-                        "",
-                    );
-                }
-            }
-        }
-        if plan.has_differences() || self.options.force_hooks {
-            for (mapping, diff) in plan.mappings.iter().zip(&plan.diffs) {
-                let Some(diff) = diff else { continue };
-                if let Some(changed) =
-                    plan::changed_for_hooks(mapping, diff, self.options.force_hooks)
-                {
-                    let outcomes = hook::execute(mapping, &changed);
-                    self.show_hook_outcomes(&outcomes);
-                }
-            }
-        }
-        let _ = state.save();
-    }
-
-    fn apply_selected(&mut self, plan: &Plan) {
-        let mut state = SyncState::load(&self.config.state_path());
-        let report = plan::apply_rows(
+        // Orphans alone are not a difference, and wait for a run that has one.
+        let rows = if plan.has_differences() {
+            plan.rows()
+        } else {
+            Vec::new()
+        };
+        let mut report = plan::apply_rows(
             self.config,
             self.direction,
             &plan.mappings,
-            &plan.rows(),
+            &rows,
             &mut state,
         );
+        if self.filter.is_empty() {
+            report.hooks.extend(self.finish_whole(plan, &mut state));
+        }
+
         if let Some(backup) = &report.backup {
             self.log.action("Backup created:");
             self.log.plain(&format!("  {backup}"));
+        }
+        if !report.purged.is_empty() {
+            self.log.action("Oldest backup deleted:");
+            for backup in &report.purged {
+                self.log.plain(&format!("  {backup}"));
+            }
         }
         for (_, error) in &report.failures {
             let (headline, advice) = error.report();
@@ -372,7 +306,49 @@ impl Run<'_> {
                 self.log.info(advice, "");
             }
         }
+        for orphan in &plan.orphans {
+            if report.removed.contains(&orphan.path) {
+                self.log.log(
+                    &format!("{}{}", self.icons.removed, orphan.path),
+                    self.colors.removals.or(Some(88)),
+                    false,
+                    "",
+                );
+            }
+        }
         self.show_hook_outcomes(&report.hooks);
+    }
+
+    /// What a run of every file does past its rows: records the files the two
+    /// sides already agreed on, and the files each `only` mapping now holds,
+    /// and under `--force-hooks` runs the hooks of the mappings with nothing to write.
+    fn finish_whole(&self, plan: &Plan, state: &mut SyncState) -> Vec<hook::Outcome> {
+        let valid = || {
+            plan.mappings
+                .iter()
+                .zip(&plan.diffs)
+                .filter_map(|(mapping, diff)| diff.as_ref().map(|diff| (mapping, diff)))
+        };
+        for (mapping, _) in valid().filter(|(_, diff)| diff.any()) {
+            plan::observe_synced(state, self.direction, mapping);
+        }
+        let _ = state.save();
+        if self.direction == Direction::Pull && plan.has_differences() {
+            let pulled: Vec<&Mapping> = valid().map(|(mapping, _)| mapping).collect();
+            plan::record_manifests(&pulled, &self.config.manifests_root());
+        }
+        if !self.options.force_hooks {
+            return Vec::new();
+        }
+        // The rows ran the hooks of each mapping they wrote to.
+        valid()
+            .filter(|(_, diff)| diff.count(Kind::Added) + diff.count(Kind::Modified) == 0)
+            .filter_map(|(mapping, diff)| {
+                let files = plan::changed_for_hooks(mapping, diff, true)?;
+                Some(hook::execute(mapping, &files))
+            })
+            .flatten()
+            .collect()
     }
 
     fn show_hook_outcomes(&mut self, outcomes: &[hook::Outcome]) {
@@ -470,8 +446,8 @@ pub fn show_mappings(log: &mut Logger, icons: &Icons, mappings: &[Mapping]) {
         log.plain(&format!(
             "  {}{} → {}",
             mapping_flags(icons, mapping),
-            paths::colorize_env_vars(mapping.original_src()),
-            paths::colorize_env_vars(mapping.original_dest())
+            mapping.original_src(),
+            mapping.original_dest()
         ));
     }
     log.plain("");
@@ -486,86 +462,13 @@ pub fn show_invalid_paths(log: &mut Logger, mappings: &[Mapping]) {
     for mapping in invalid {
         log.plain(&format!(
             "  {} → {}",
-            paths::colorize_env_vars(mapping.original_src()),
-            paths::colorize_env_vars(mapping.original_dest())
+            mapping.original_src(),
+            mapping.original_dest()
         ));
         if let Some(invalidity) = mapping.invalidity() {
             let (reason, fix) = invalidity.words();
             log.gray(&format!("    {reason} · fix: {fix}"));
         }
-    }
-    log.plain("");
-}
-
-fn plural_directory(n: usize) -> &'static str {
-    if n == 1 { "directory" } else { "directories" }
-}
-
-/// Creates the missing destinations this run may create: every one under
-/// `--create-dest`, or the ones the person picks when an apply asks.
-pub fn ensure_destinations(
-    mappings: &[Mapping],
-    options: &Options,
-    log: &mut Logger,
-    stdin: &mut dyn BufRead,
-) -> Vec<String> {
-    let fixable: Vec<&Mapping> = mappings.iter().filter(|m| m.dest_creatable()).collect();
-    if fixable.is_empty() {
-        return Vec::new();
-    }
-    let chosen: Vec<&Mapping> = if options.create_dest {
-        fixable
-    } else if options.apply && !options.yes && !options.non_interactive {
-        log.info(
-            &format!("Missing destination {}:", plural_directory(fixable.len())),
-            "",
-        );
-        let mut chosen = Vec::new();
-        let mut all = false;
-        for mapping in fixable {
-            if all {
-                chosen.push(mapping);
-                continue;
-            }
-            log.print(&format!("  Create {}? [y/N/a/q] ", mapping.original_dest()));
-            let mut answer = String::new();
-            let _ = stdin.read_line(&mut answer);
-            match answer.trim().to_lowercase().as_str() {
-                "y" => chosen.push(mapping),
-                "a" => {
-                    all = true;
-                    chosen.push(mapping);
-                }
-                "q" => break,
-                _ => {}
-            }
-        }
-        log.plain("");
-        chosen
-    } else {
-        Vec::new()
-    };
-    chosen
-        .into_iter()
-        .filter(|mapping| mapping.create_dest().is_ok())
-        .map(|mapping| mapping.original_dest().to_string())
-        .collect()
-}
-
-pub fn show_created(log: &mut Logger, created: &[String]) {
-    if created.is_empty() {
-        return;
-    }
-    log.info(
-        &format!(
-            "Created {} destination {}:",
-            created.len(),
-            plural_directory(created.len())
-        ),
-        "",
-    );
-    for dest in created {
-        log.plain(&format!("  {}", paths::colorize_env_vars(dest)));
     }
     log.plain("");
 }
