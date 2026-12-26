@@ -18,7 +18,7 @@ use crate::mapping::Mapping;
 use crate::paths;
 use crate::plan;
 use crate::render::{Icons, Logger};
-use crate::run::{self, Options, Sections};
+use crate::run::{self, Options};
 use crate::state::SyncState;
 use crate::transfer;
 
@@ -141,12 +141,8 @@ fn say(log: &mut Logger, happened: &Happened) {
 
 pub fn watch(config: &Config, log: &mut Logger, icons: &Icons, options: &Options) -> Result<()> {
     let mappings = config.mappings();
-    let sections = Sections::of(options);
-
-    if sections.legend {
+    if options.verbose {
         run::show_mappings_legend(log, icons);
-    }
-    if sections.mappings {
         run::show_mappings(log, icons, &mappings);
     }
     run::show_invalid_paths(log, &mappings);

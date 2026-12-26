@@ -43,3 +43,4 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0013](0013-the-drift-read-lists-rows-before-the-history-answers-and-remembers-its-answers.md) | The drift read lists rows before the history answers, and remembers its answers | Accepted |
 | [0014](0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md) | The release binary is built and gated on an Apple Silicon Mac | Accepted |
 | [0015](0015-a-run-applies-its-rows-and-nothing-else-writes.md) | A run applies its rows, and nothing else writes | Accepted |
+| [0016](0016-no-command-is-status-and-the-surface-names-nothing-twice.md) | No command is `status`, and the surface names nothing twice | Accepted |
