@@ -2,8 +2,9 @@
 //! a run gets, and the exit code it answers with.
 //!
 //! A preview a person is watching opens the cockpit; anything piped, quiet,
-//! unattended or applied runs as plain lines, unchanged. Every read the
-//! cockpit shows is also a verb with a stable plain line and `--json`.
+//! unattended or applied runs as plain lines, unchanged. `status` is the one
+//! read, and it, `push` and `pull` each answer as one JSON document under
+//! `--json` (ADR 0017).
 
 use std::io::{self, IsTerminal, Write};
 
@@ -12,13 +13,13 @@ use serde_json::json;
 
 use crate::cockpit::{self, Session};
 use crate::config::{self, Config, Direction};
-use crate::drift::{self, Lean, Presence};
-use crate::error::ConfigError;
+use crate::drift::{self, Drift, Lean, Presence};
+use crate::error::{ConfigError, ConfigErrorKind, Error, Result};
 use crate::outcome::Outcome;
 use crate::paths::{self, Env};
 use crate::plan::Filter;
 use crate::render::{Colors, Logger};
-use crate::run::{Options, Run};
+use crate::run::{self, Options, Run};
 use crate::state::SyncState;
 use crate::ui::{self, Depth, GlyphSet, Palette, tokens};
 use crate::watch;
@@ -27,10 +28,17 @@ use crate::watch;
 pub const EXIT_OK: i32 = 0;
 /// The run could not start or finish.
 pub const EXIT_FAILED: i32 = 1;
-/// `drift`: the two sides differ, and every difference leans one way.
+/// `status --exit-code`: the two sides differ, and every difference leans one way.
 pub const EXIT_DRIFT: i32 = 3;
-/// `drift`: at least one difference needs a person to pick a direction.
+/// `status --exit-code`: at least one difference needs a person to pick a direction.
 pub const EXIT_UNDECIDED: i32 = 4;
+
+const EXIT_CODES: &str = "Exit codes:
+  0  the command did what was asked; `status` could read both sides
+  1  it could not start or finish; `status` could not compare the two sides
+  2  the command line is not one dotsync accepts
+  3  `status --exit-code`: the sides differ, and every file leans one way
+  4  `status --exit-code`: at least one file needs a direction picked";
 
 #[derive(Parser)]
 #[command(
@@ -38,6 +46,7 @@ pub const EXIT_UNDECIDED: i32 = 4;
     version,
     about = "Manage and synchronize your dotfiles across machines",
     long_about = "Manage and synchronize your dotfiles across machines.\n\nWith no command, dotsync runs `status`.",
+    after_help = EXIT_CODES,
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -56,10 +65,6 @@ enum Command {
     Pull(SyncArgs),
     /// Sync machine -> mirror (preview by default)
     Push(SyncArgs),
-    /// Print each file machine and mirror disagree on, and which way it leans
-    Drift(DriftArgs),
-    /// Print each mapping: its flags, its scope, its path and where it goes
-    Mappings(MappingsArgs),
     /// Watch sources and sync changes live (Ctrl+C to exit)
     Watch(WatchArgs),
     /// Write a starter configuration file
@@ -79,11 +84,14 @@ struct SyncArgs {
     #[arg(short, long)]
     apply: bool,
     /// Skip the confirmation prompt
-    #[arg(short, long)]
+    #[arg(short, long, required_if_eq_all([("json", "true"), ("apply", "true")]))]
     yes: bool,
     /// Suppress the differences section
     #[arg(short, long)]
     quiet: bool,
+    /// Show all output sections
+    #[arg(short, long)]
+    verbose: bool,
     /// Run hooks even when nothing changed
     #[arg(long)]
     force_hooks: bool,
@@ -93,6 +101,9 @@ struct SyncArgs {
     /// Ask the mirror's git remote what it has before reading
     #[arg(long)]
     fetch: bool,
+    /// Print one JSON document instead of lines: the rows, or with --apply what was done
+    #[arg(long, conflicts_with_all = ["quiet", "verbose", "diff_content"])]
+    json: bool,
 }
 
 /// What `status`, and a run with no command, takes.
@@ -103,6 +114,12 @@ struct StatusArgs {
     /// Ask the mirror's git remote what it has before reading
     #[arg(long)]
     fetch: bool,
+    /// Print one JSON document instead of lines
+    #[arg(long)]
+    json: bool,
+    /// Answer in the exit code: 0 the sides agree, 3 every file leans one way, 4 one needs a direction
+    #[arg(long)]
+    exit_code: bool,
 }
 
 /// What `watch` takes.
@@ -113,33 +130,20 @@ struct WatchArgs {
     /// Suppress the line that says it is listening
     #[arg(short, long)]
     quiet: bool,
+    /// Show all output sections
+    #[arg(short, long)]
+    verbose: bool,
 }
 
-/// What every verb with a cockpit and plain sections takes.
+/// What every verb with a cockpit takes.
 #[derive(Args)]
 struct ShowArgs {
     /// Path to the config file
     #[arg(short, long)]
     config: Option<String>,
-    /// Show all output sections
-    #[arg(short, long)]
-    verbose: bool,
     /// Print plain line output instead of the interactive screen
     #[arg(long)]
     no_tui: bool,
-}
-
-#[derive(Args)]
-struct DriftArgs {
-    /// Path to the config file
-    #[arg(short, long)]
-    config: Option<String>,
-    /// Print one JSON object instead of lines
-    #[arg(long)]
-    json: bool,
-    /// Ask the mirror's git remote what it has before reading
-    #[arg(long)]
-    fetch: bool,
 }
 
 #[derive(Args)]
@@ -177,9 +181,41 @@ fn colour_on(env: &Env, terminal: bool) -> bool {
     terminal && env.get("NO_COLOR").is_none()
 }
 
-fn fail(error: impl std::fmt::Display) -> i32 {
-    eprintln!("{error}");
-    EXIT_FAILED
+/// The face a run answers with, picked once, in `main`. It alone opens the
+/// cockpit, puts one document and nothing else on stdout, and shapes what a
+/// failure leaves on stderr (ADR 0017).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    Cockpit,
+    Lines,
+    Json,
+}
+
+impl Command {
+    fn face(&self, env: &Env) -> Face {
+        let (json, headless) = match self {
+            Command::Status(args) => (args.json, args.exit_code || args.show.no_tui),
+            Command::Pull(args) | Command::Push(args) => (
+                args.json,
+                args.apply || args.yes || args.quiet || args.show.no_tui,
+            ),
+            Command::Watch(args) => (false, args.quiet || args.show.no_tui),
+            Command::Setup(_) => (false, true),
+            Command::Palette(args) => (args.json, true),
+        };
+        if json {
+            Face::Json
+        } else if tui_enabled(
+            env,
+            io::stdin().is_terminal(),
+            io::stdout().is_terminal(),
+            headless,
+        ) {
+            Face::Cockpit
+        } else {
+            Face::Lines
+        }
+    }
 }
 
 /// Parses the arguments and runs the verb, returning the exit code. No verb
@@ -187,58 +223,41 @@ fn fail(error: impl std::fmt::Display) -> i32 {
 pub fn main() -> i32 {
     let cli = Cli::parse();
     let env = Env::process();
-    match cli.command.unwrap_or(Command::Status(cli.status)) {
-        Command::Pull(args) => sync(Direction::Pull, Asked::run("pull", &args), &env),
-        Command::Push(args) => sync(Direction::Push, Asked::run("push", &args), &env),
-        Command::Status(args) => sync(Direction::Push, Asked::status(&args), &env),
-        Command::Drift(args) => drift_verb(&args, &env),
-        Command::Mappings(args) => mappings_verb(&args, &env),
-        Command::Watch(args) => watch_verb(&args, &env),
-        Command::Setup(args) => setup(&args, &env),
-        Command::Palette(args) => palette_verb(&args, &env),
-    }
+    let command = cli.command.unwrap_or(Command::Status(cli.status));
+    let face = command.face(&env);
+    let answered = match &command {
+        Command::Pull(args) => sync(Direction::Pull, "pull", args, face, &env),
+        Command::Push(args) => sync(Direction::Push, "push", args, face, &env),
+        Command::Status(args) => status(args, face, &env),
+        Command::Watch(args) => watch_verb(args, face, &env),
+        Command::Setup(args) => setup(args, &env),
+        Command::Palette(_) => Ok(palette_verb(face, &env)),
+    };
+    answered.unwrap_or_else(|error| failed(&error, face, &env))
 }
 
-/// What a `push`, a `pull` or a `status` asked for, in one shape.
-struct Asked<'a> {
-    command: &'static str,
-    options: Options,
-    show: &'a ShowArgs,
-    paths: &'a [String],
-    fetch: bool,
+/// What stopped a verb, as its face reads it: one JSON object on stderr, the
+/// labelled block at a terminal for a configuration, the plain line elsewhere.
+fn failed(error: &Error, face: Face, env: &Env) -> i32 {
+    match error {
+        _ if face == Face::Json => eprintln!("{}", failure(error)),
+        Error::Config(error) if read_by_a_person(env, io::stderr().is_terminal()) => {
+            say(&Outcome::config_error(error, env), env)
+        }
+        _ => eprintln!("{error}"),
+    }
+    EXIT_FAILED
 }
 
-impl<'a> Asked<'a> {
-    fn run(command: &'static str, args: &'a SyncArgs) -> Asked<'a> {
-        Asked {
-            command,
-            options: Options {
-                apply: args.apply,
-                yes: args.yes,
-                quiet: args.quiet,
-                verbose: args.show.verbose,
-                force_hooks: args.force_hooks,
-                diff_content: args.diff_content,
-                config_only: false,
-            },
-            show: &args.show,
-            paths: &args.paths,
-            fetch: args.fetch,
+/// The reason, and the command that gets past it when there is one.
+fn failure(error: &Error) -> serde_json::Value {
+    match error {
+        Error::Config(config) if config.kind == ConfigErrorKind::Missing => {
+            let reason = config.message.lines().next().unwrap_or_default();
+            let looked = reason.split_once(": ").map_or("", |(_, path)| path);
+            json!({ "error": reason, "next": format!("dotsync setup -c {looked}") })
         }
-    }
-
-    fn status(args: &'a StatusArgs) -> Asked<'a> {
-        Asked {
-            command: "status",
-            options: Options {
-                verbose: args.show.verbose,
-                config_only: true,
-                ..Options::default()
-            },
-            show: &args.show,
-            paths: &[],
-            fetch: args.fetch,
-        }
+        _ => json!({ "error": error.to_string(), "next": null }),
     }
 }
 
@@ -253,11 +272,15 @@ fn palette_for(config: Option<&Config>, env: &Env, terminal: bool) -> Palette {
     Palette::new(Depth::of(terminal, env), GlyphSet::load(&raw), &raw)
 }
 
-fn load_failed(error: &ConfigError, cockpit: bool, env: &Env) -> i32 {
-    if cockpit {
-        let _ = cockpit::term::run_blocking(error, &palette_for(None, env, true));
-    }
-    config_failed(error, env)
+/// The configuration a `status`, a `push` or a `pull` runs on. One that
+/// cannot be read fills the screen first where the cockpit would have opened.
+fn load(given: &Option<String>, direction: Direction, face: Face, env: &Env) -> Result<Config> {
+    Config::load(&config_path(given, env), direction, env).map_err(|error| {
+        if face == Face::Cockpit {
+            let _ = cockpit::term::run_blocking(&error, &palette_for(None, env, true));
+        }
+        error.into()
+    })
 }
 
 /// Whether a stream is a terminal a person reads, which gets the labelled
@@ -277,35 +300,30 @@ fn say(outcome: &Outcome, env: &Env) {
     }
 }
 
-fn config_failed(error: &ConfigError, env: &Env) -> i32 {
-    if !read_by_a_person(env, std::io::stderr().is_terminal()) {
-        return fail(error);
-    }
-    say(&Outcome::config_error(error, env), env);
-    EXIT_FAILED
+fn open_cockpit(session: Session, fetch: bool) -> Result<i32> {
+    println!("{}", cockpit::term::run(session, fetch)?);
+    Ok(EXIT_OK)
 }
 
-fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
-    let Asked {
-        command,
-        options,
-        show,
-        paths,
-        fetch,
-    } = asked;
-    let preview = !options.apply && !options.quiet && !options.yes;
-    let stdout_tty = io::stdout().is_terminal();
-    let cockpit = preview && tui_enabled(env, io::stdin().is_terminal(), stdout_tty, show.no_tui);
-    let path = config_path(&show.config, env);
-
-    let config = match Config::load(&path, direction, env) {
-        Ok(config) => config,
-        Err(error) => return load_failed(&error, cockpit, env),
+fn sync(
+    direction: Direction,
+    command: &'static str,
+    args: &SyncArgs,
+    face: Face,
+    env: &Env,
+) -> Result<i32> {
+    let options = Options {
+        apply: args.apply,
+        yes: args.yes,
+        quiet: args.quiet,
+        verbose: args.verbose,
+        force_hooks: args.force_hooks,
+        diff_content: args.diff_content,
     };
-    let filter = Filter::new(paths, config.env());
-    let glyphs = GlyphSet::load(config.raw());
+    let config = load(&args.show.config, direction, face, env)?;
+    let filter = Filter::new(&args.paths, config.env());
 
-    if cockpit {
+    if face == Face::Cockpit {
         let session = Session {
             palette: palette_for(Some(&config), env, true),
             config,
@@ -314,13 +332,7 @@ fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
             options,
             filter,
         };
-        return match cockpit::term::run(session, fetch) {
-            Ok(line) => {
-                println!("{line}");
-                EXIT_OK
-            }
-            Err(error) => fail(error),
-        };
+        return open_cockpit(session, args.fetch);
     }
 
     let stdout = io::stdout();
@@ -336,44 +348,196 @@ fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
     let mut run = Run {
         config: &config,
         direction,
-        log: Logger::new(&mut out, colour_on(env, stdout_tty)),
+        log: Logger::new(&mut out, colour_on(env, io::stdout().is_terminal())),
         colors: Colors::load(config.raw()),
-        icons: ui::icons(glyphs, config.raw()),
+        icons: ui::icons(GlyphSet::load(config.raw()), config.raw()),
         options,
         stdin: &mut input,
         filter,
         caveats,
     };
-    match run.execute() {
-        Ok(()) => EXIT_OK,
-        Err(error) => fail(error),
+    if face == Face::Json {
+        println!("{}", run.document()?);
+    } else {
+        run.execute()?;
+    }
+    Ok(EXIT_OK)
+}
+
+/// `dotsync status`: the cockpit on the drift at a terminal. Anywhere else,
+/// one line a file, `<lean> <held-by> <machine> <mirror> <reason>`, the reason
+/// last since it holds spaces, then one line a mirror repository, `repo <root>
+/// <branch> <upstream> <ahead> <behind> <dirty>`, with `-` for an absent
+/// field; or all the cockpit's three views hold as one JSON document.
+fn status(args: &StatusArgs, face: Face, env: &Env) -> Result<i32> {
+    let config = load(&args.show.config, Direction::Push, face, env)?;
+    if face == Face::Cockpit {
+        let session = Session {
+            palette: palette_for(Some(&config), env, true),
+            config,
+            command: "status".to_string(),
+            direction: Direction::Push,
+            options: Options::default(),
+            filter: Filter::default(),
+        };
+        return open_cockpit(session, args.fetch);
+    }
+
+    let state = SyncState::load(&config.state_path());
+    let found = drift::drift(&config, &state, args.fetch)?;
+    if face == Face::Json {
+        println!("{}", status_document(&config, &found));
+    } else {
+        print_drift(
+            &found,
+            &palette_for(Some(&config), env, io::stdout().is_terminal()),
+        );
+    }
+
+    if let Some(reason) = found.unread() {
+        Err(Error::Message(reason))
+    } else if !args.exit_code || found.aligned() {
+        Ok(EXIT_OK)
+    } else if found.count(Lean::Conflict) + found.count(Lean::Unknown) > 0 {
+        Ok(EXIT_UNDECIDED)
+    } else {
+        Ok(EXIT_DRIFT)
     }
 }
 
-fn watch_verb(args: &WatchArgs, env: &Env) -> i32 {
-    let path = config_path(&args.show.config, env);
-    let config = match Config::load_watch(&path, env) {
-        Ok(config) => config,
-        Err(error) => return config_failed(&error, env),
-    };
-    let screen = !args.quiet
-        && tui_enabled(
-            env,
-            io::stdin().is_terminal(),
-            io::stdout().is_terminal(),
-            args.show.no_tui,
-        );
-    if screen {
-        let palette = palette_for(Some(&config), env, true);
-        return match cockpit::watch::run(&config, &palette) {
-            Ok(lines) => {
-                for line in lines {
-                    println!("{line}");
-                }
-                EXIT_OK
-            }
-            Err(error) => fail(error),
+fn presence_word(presence: Presence) -> &'static str {
+    match presence {
+        Presence::Both => "both",
+        Presence::LocalOnly => "machine",
+        Presence::RemoteOnly => "mirror",
+    }
+}
+
+fn print_drift(found: &Drift, palette: &Palette) {
+    for row in &found.rows {
+        let token = match row.lean {
+            Lean::Push => tokens::LEAN_PUSH,
+            Lean::Pull => tokens::LEAN_PULL,
+            Lean::Conflict => tokens::LEAN_CONFLICT,
+            Lean::Unknown => tokens::TEXT_SECONDARY,
         };
+        println!(
+            "{} {} {} {} {}",
+            palette.paint(token, row.lean.word()),
+            presence_word(row.presence),
+            row.local,
+            row.remote,
+            row.reason
+        );
+    }
+    for repo in &found.repos {
+        println!(
+            "repo {} {} {} {} {} {}",
+            repo.root,
+            repo.branch,
+            repo.upstream.as_deref().unwrap_or("-"),
+            repo.ahead,
+            repo.behind,
+            repo.dirty
+        );
+    }
+    if io::stderr().is_terminal() {
+        for caveat in drift::repo_caveats(&found.repos) {
+            eprintln!("warning: {caveat}");
+        }
+    }
+}
+
+/// What the cockpit's Drift, Mappings and Config views hold. A mapping's
+/// flags are one character each (`!` force, `>` only, `x` ignore, `@` hooks,
+/// `?` invalid), `-` for none.
+fn status_document(config: &Config, found: &Drift) -> serde_json::Value {
+    let mappings = config.mappings();
+    let drift: Vec<_> = found
+        .rows
+        .iter()
+        .map(|row| {
+            json!({
+                "lean": row.lean.word(),
+                "held_by": presence_word(row.presence),
+                "machine": row.local,
+                "mirror": row.remote,
+                "reason": row.reason,
+            })
+        })
+        .collect();
+    let repositories: Vec<_> = found
+        .repos
+        .iter()
+        .map(|repo| {
+            json!({
+                "root": repo.root,
+                "branch": repo.branch,
+                "upstream": repo.upstream,
+                "ahead": repo.ahead,
+                "behind": repo.behind,
+                "dirty": repo.dirty,
+            })
+        })
+        .collect();
+    let mut caveats = found.caveats();
+    caveats.extend(run::self_reference_caveats(config, &mappings));
+    let rows: Vec<_> = mappings
+        .iter()
+        .map(cockpit::MappingView::of)
+        .map(|view| {
+            let flags: String = [
+                (view.flags.force, '!'),
+                (view.flags.only, '>'),
+                (view.flags.ignore, 'x'),
+                (view.flags.hooks, '@'),
+                (view.flags.invalid, '?'),
+            ]
+            .into_iter()
+            .filter_map(|(on, mark)| on.then_some(mark))
+            .collect();
+            json!({
+                "flags": if flags.is_empty() { "-" } else { &flags },
+                "scope": view.scope.label,
+                "path": view.scope.path,
+                "destination": view.scope.dest,
+                "src": view.real_src,
+                "dest": view.real_dest,
+                "only": view.only,
+                "ignore": view.ignore,
+                "hooks": view.hooks,
+                "invalid": view.invalid.as_ref().map(|(reason, _)| reason),
+            })
+        })
+        .collect();
+    let provenance = config.provenance();
+    let variables: Vec<_> = run::env_var_names(&mappings)
+        .into_iter()
+        .map(|name| json!({ "value": config.env().get(&name), "name": name }))
+        .collect();
+    json!({
+        "drift": drift,
+        "repositories": repositories,
+        "caveats": caveats,
+        "mappings": rows,
+        "configuration": {
+            "file": provenance.effective_path(),
+            "pointer": provenance.source.as_ref().map(|_| &provenance.host),
+            "includes": provenance.includes,
+            "backups": config.backups_root(),
+            "variables": variables,
+        },
+    })
+}
+
+fn watch_verb(args: &WatchArgs, face: Face, env: &Env) -> Result<i32> {
+    let config = Config::load_watch(&config_path(&args.show.config, env), env)?;
+    if face == Face::Cockpit {
+        let palette = palette_for(Some(&config), env, true);
+        for line in cockpit::watch::run(&config, &palette)? {
+            println!("{line}");
+        }
+        return Ok(EXIT_OK);
     }
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -381,17 +545,14 @@ fn watch_verb(args: &WatchArgs, env: &Env) -> i32 {
     let icons = ui::icons(GlyphSet::load(config.raw()), config.raw());
     let options = Options {
         quiet: args.quiet,
-        verbose: args.show.verbose,
+        verbose: args.verbose,
         ..Options::default()
     };
-    let result = watch::watch(&config, &mut log, &icons, &options);
-    match result {
-        Ok(()) => EXIT_OK,
-        Err(error) => fail(error),
-    }
+    watch::watch(&config, &mut log, &icons, &options)?;
+    Ok(EXIT_OK)
 }
 
-fn setup(args: &SetupArgs, env: &Env) -> i32 {
+fn setup(args: &SetupArgs, env: &Env) -> Result<i32> {
     let path = config_path(&args.config, env);
     let written = match &args.source {
         Some(source) => config::write_source_pointer(&path, source, env),
@@ -404,24 +565,20 @@ fn setup(args: &SetupArgs, env: &Env) -> i32 {
     if read_by_a_person(env, terminal) {
         let outcome = setup_outcome(&written, &path, args.source.as_deref(), env);
         say(&outcome, env);
-        return if outcome.ok { EXIT_OK } else { EXIT_FAILED };
+        return Ok(if outcome.ok { EXIT_OK } else { EXIT_FAILED });
     }
-    match written {
-        Ok(path) if args.source.is_some() => {
-            println!("Wrote dotsync config pointer to {path}");
-            EXIT_OK
-        }
-        Ok(path) => {
-            println!("Wrote starter dotsync config to {path}");
-            EXIT_OK
-        }
-        Err(error) => fail(error),
+    let path = written?;
+    if args.source.is_some() {
+        println!("Wrote dotsync config pointer to {path}");
+    } else {
+        println!("Wrote starter dotsync config to {path}");
     }
+    Ok(EXIT_OK)
 }
 
 /// What `setup` did or refused to do, as the block a terminal gets.
 fn setup_outcome(
-    written: &Result<String, ConfigError>,
+    written: &std::result::Result<String, ConfigError>,
     path: &str,
     source: Option<&str>,
     env: &Env,
@@ -524,203 +681,12 @@ fn setup_outcome(
     }
 }
 
-#[derive(Args)]
-struct MappingsArgs {
-    /// Path to the config file
-    #[arg(short, long)]
-    config: Option<String>,
-    /// Print one JSON object instead of lines
-    #[arg(long)]
-    json: bool,
-}
-
-/// `dotsync mappings`: one line a mapping, `<flags> <scope> <path>
-/// <destination>`, in columns. The flags are one character each (`!` force,
-/// `>` only, `x` ignore, `@` hooks, `?` invalid), and `-` stands for no flag
-/// and for a destination that is the path again under the other root.
-fn mappings_verb(args: &MappingsArgs, env: &Env) -> i32 {
-    let path = config_path(&args.config, env);
-    let config = match Config::load(&path, Direction::Push, env) {
-        Ok(config) => config,
-        Err(error) => return config_failed(&error, env),
-    };
-    let views: Vec<cockpit::MappingView> = config
-        .mappings()
-        .iter()
-        .map(cockpit::MappingView::of)
-        .collect();
-    let flags = |view: &cockpit::MappingView| -> String {
-        let set: String = [
-            (view.flags.force, '!'),
-            (view.flags.only, '>'),
-            (view.flags.ignore, 'x'),
-            (view.flags.hooks, '@'),
-            (view.flags.invalid, '?'),
-        ]
-        .into_iter()
-        .filter_map(|(on, mark)| on.then_some(mark))
-        .collect();
-        if set.is_empty() { "-".to_string() } else { set }
-    };
-    if args.json {
-        let rows: Vec<_> = views
-            .iter()
-            .map(|view| {
-                json!({
-                    "flags": flags(view),
-                    "scope": view.scope.label,
-                    "path": view.scope.path,
-                    "destination": view.scope.dest,
-                    "src": view.real_src,
-                    "dest": view.real_dest,
-                    "invalid": view.invalid.as_ref().map(|(reason, _)| reason),
-                })
-            })
-            .collect();
-        println!("{}", json!({ "mappings": rows }));
-        return EXIT_OK;
-    }
-    let palette = palette_for(Some(&config), env, io::stdout().is_terminal());
-    let cells: Vec<[String; 4]> = views
-        .iter()
-        .map(|view| {
-            [
-                flags(view),
-                view.scope.label.replace(' ', ""),
-                view.scope.path.clone(),
-                view.scope.dest.clone().unwrap_or_else(|| "-".to_string()),
-            ]
-        })
-        .collect();
-    let widest = |at: usize| {
-        cells
-            .iter()
-            .map(|row| row[at].chars().count())
-            .max()
-            .unwrap_or(0)
-    };
-    let (flag_width, scope_width, path_width) = (widest(0), widest(1), widest(2));
-    for (view, [flags, scope, path, dest]) in views.iter().zip(&cells) {
-        let line =
-            format!("{flags:<flag_width$}  {scope:<scope_width$}  {path:<path_width$}  {dest}");
-        if view.flags.invalid {
-            println!("{}", palette.paint(tokens::FLAG_INVALID, &line));
-        } else {
-            println!("{line}");
-        }
-    }
-    EXIT_OK
-}
-
-fn presence_word(presence: Presence) -> &'static str {
-    match presence {
-        Presence::Both => "both",
-        Presence::LocalOnly => "machine",
-        Presence::RemoteOnly => "mirror",
-    }
-}
-
-/// `dotsync drift`: one line a file, `<lean> <held-by> <machine> <mirror>
-/// <reason>`, the reason last since it holds spaces, then one line a mirror
-/// repository, `repo <root> <branch> <upstream> <ahead> <behind> <dirty>`,
-/// with `-` for an absent field.
-fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
-    let path = config_path(&args.config, env);
-    let config = match Config::load(&path, Direction::Push, env) {
-        Ok(config) => config,
-        Err(error) => return config_failed(&error, env),
-    };
-    let state = SyncState::load(&config.state_path());
-    let found = match drift::drift(&config, &state, args.fetch) {
-        Ok(found) => found,
-        Err(error) => return fail(error),
-    };
-
-    if args.json {
-        let rows: Vec<_> = found
-            .rows
-            .iter()
-            .map(|row| {
-                json!({
-                    "lean": row.lean.word(),
-                    "held_by": presence_word(row.presence),
-                    "machine": row.local,
-                    "mirror": row.remote,
-                    "reason": row.reason,
-                })
-            })
-            .collect();
-        let repos: Vec<_> = found
-            .repos
-            .iter()
-            .map(|repo| {
-                json!({
-                    "root": repo.root,
-                    "branch": repo.branch,
-                    "upstream": repo.upstream,
-                    "ahead": repo.ahead,
-                    "behind": repo.behind,
-                    "dirty": repo.dirty,
-                })
-            })
-            .collect();
-        println!(
-            "{}",
-            json!({ "rows": rows, "repos": repos, "caveats": found.caveats() })
-        );
-    } else {
-        let palette = palette_for(Some(&config), env, io::stdout().is_terminal());
-        for row in &found.rows {
-            let token = match row.lean {
-                Lean::Push => tokens::LEAN_PUSH,
-                Lean::Pull => tokens::LEAN_PULL,
-                Lean::Conflict => tokens::LEAN_CONFLICT,
-                Lean::Unknown => tokens::TEXT_SECONDARY,
-            };
-            println!(
-                "{} {} {} {} {}",
-                palette.paint(token, row.lean.word()),
-                presence_word(row.presence),
-                row.local,
-                row.remote,
-                row.reason
-            );
-        }
-        for repo in &found.repos {
-            println!(
-                "repo {} {} {} {} {} {}",
-                repo.root,
-                repo.branch,
-                repo.upstream.as_deref().unwrap_or("-"),
-                repo.ahead,
-                repo.behind,
-                repo.dirty
-            );
-        }
-        if io::stderr().is_terminal() {
-            for caveat in drift::repo_caveats(&found.repos) {
-                eprintln!("warning: {caveat}");
-            }
-        }
-    }
-
-    if let Some(reason) = found.unread() {
-        fail(reason)
-    } else if found.aligned() {
-        EXIT_OK
-    } else if found.count(Lean::Conflict) + found.count(Lean::Unknown) > 0 {
-        EXIT_UNDECIDED
-    } else {
-        EXIT_DRIFT
-    }
-}
-
 /// `dotsync palette`: every colour decision at the depth this terminal gets,
 /// `<name> <depth> <value>` a line, only the value painted, in itself.
-fn palette_verb(args: &PaletteArgs, env: &Env) -> i32 {
+fn palette_verb(face: Face, env: &Env) -> i32 {
     let palette = palette_for(None, env, io::stdout().is_terminal());
     let depth = palette.depth().word();
-    if args.json {
+    if face == Face::Json {
         let rows: Vec<_> = tokens::DECISIONS
             .iter()
             .map(|token| json!({ "name": token.name, "depth": depth, "value": palette.value(*token) }))
@@ -773,31 +739,34 @@ mod tests {
     fn no_command_is_status_and_takes_its_flags() {
         let bare = Cli::parse_from(["dotsync"]);
         assert!(bare.command.is_none());
-        let cli = Cli::parse_from(["dotsync", "--fetch", "-c", "/x", "--no-tui", "-v"]);
+        let cli = Cli::parse_from([
+            "dotsync",
+            "--fetch",
+            "-c",
+            "/x",
+            "--no-tui",
+            "--json",
+            "--exit-code",
+        ]);
         assert!(cli.command.is_none());
-        assert!(cli.status.fetch && cli.status.show.no_tui && cli.status.show.verbose);
+        assert!(cli.status.fetch && cli.status.show.no_tui);
+        assert!(cli.status.json && cli.status.exit_code);
         assert_eq!(cli.status.show.config.as_deref(), Some("/x"));
-        let asked = Asked::status(&cli.status);
-        assert_eq!(asked.command, "status");
-        assert!(asked.options.config_only);
     }
 
     #[test]
-    fn every_verb_reports_a_configuration_it_cannot_load_through_one_function() {
+    fn only_the_function_every_failure_goes_through_puts_an_error_on_stderr() {
         let verbs = include_str!("cli.rs").split("#[cfg(test)]").next().unwrap();
-        let loads: Vec<&str> = verbs.split("Config::load").skip(1).collect();
-        assert!(!loads.is_empty());
-        for load in loads {
-            let arm = load
-                .split("Err(error) => return ")
-                .nth(1)
-                .and_then(|rest| rest.lines().next())
-                .unwrap_or_default();
-            assert!(
-                arm.starts_with("config_failed(&error, ")
-                    || arm.starts_with("load_failed(&error, "),
-                "a configuration that fails to load goes to `{arm}`"
-            );
+        for report in [
+            "eprintln!(\"{error}\")",
+            "eprintln!(\"{}\", failure(error))",
+            "Outcome::config_error(",
+        ] {
+            assert_eq!(verbs.matches(report).count(), 1, "{report}");
         }
+        let reported = verbs.split("fn failed(").nth(1).unwrap();
+        let reported = reported.split("\n}\n").next().unwrap();
+        assert_eq!(reported.matches("eprintln!").count(), 2, "{reported}");
+        assert_eq!(reported.matches("Outcome::config_error(").count(), 1);
     }
 }
