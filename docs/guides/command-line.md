@@ -70,9 +70,9 @@ The cockpit never opens, and plain lines are printed instead, when:
 | Code | Meaning |
 | --- | --- |
 | `0` | The sides agree. Of any other command: everything asked for happened. |
-| `1` | It could not compare them, a mirror that is not there among the reasons. Of any other command: it could not start, or a file or a hook failed. |
+| `1` | It could not compare them, a mirror that is not there among the reasons. Of any other command: it could not start, a file or a hook failed, or every mapping was skipped. |
 | `2` | The command line is not one dotsync accepts. |
-| `3` | The sides differ, and every file leans one way. |
+| `3` | The sides differ, and no file needs you: each leans to a push or to a pull. |
 | `4` | At least one file needs you to pick a direction. |
 
 `dotsync --help` lists the same codes.

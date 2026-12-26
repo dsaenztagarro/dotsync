@@ -23,7 +23,7 @@ dotsync palette   [--json]
 ```
 
 - **`status` is the one read.** In a pipe it prints one line a file the two sides disagree on and one a mirror repository, which is what `drift` printed. `drift` and `mappings` are usage errors.
-- **`status` exits `0` whenever it could read.** `--exit-code` asks for the answer `drift` gave: `0` the sides agree, `3` they differ and every file leans one way, `4` at least one file needs a direction. A read that could not compare the sides exits `1` with or without the flag. This is what kept the fork open: the cockpit and the pipe now exit alike unless a script asks otherwise.
+- **`status` exits `0` whenever it could read.** `--exit-code` asks for the answer `drift` gave: `0` the sides agree, `3` they differ and each file leans to a push or to a pull, `4` at least one file needs a direction. A read that could not compare the sides exits `1` with or without the flag. This is what kept the fork open: the cockpit and the pipe now exit alike unless a script asks otherwise.
 - **`status` takes no `--verbose`,** which had sections to add only while a piped `status` printed the configuration.
 - **`push` and `pull` take no `--fetch`,** which only their cockpit preview read; `status` keeps it. `--diff-content` beside `--quiet`, and `--no-tui` beside `--json` or `--exit-code`, would each be read by nothing and are usage errors, as [ADR 0015](0015-a-run-applies-its-rows-and-nothing-else-writes.md) rules.
 
@@ -36,15 +36,15 @@ dotsync palette   [--json]
 | `status --json` | `drift`, `repositories`, `caveats`, `mappings`, `configuration` |
 | `push --json`, `pull --json` | `direction`, `rows`, `skipped`, `hooks` |
 | the same with `--apply --yes` | `direction`, `written`, `removed`, `failed`, `skipped`, `hooks`, `backup` |
-| a failure, on stderr | `error`, `next` |
+| a failure, on stderr | `error`, `file`, `next` |
 
 - **A pair of paths is `machine` and `mirror` in every document,** both expanded, written by one serializer. No document names a side by the direction of a run, so a path read from one is the same key in the next. A side with no counterpart is `null`, and a mapping's side that names an unset variable stays as written.
 - **`status`:** `drift` is the rows (`lean`, `held_by`, `reason` and the pair), `repositories` each git repository the mirror lives in (`root`, `branch`, `upstream`, `ahead`, `behind`, `dirty`), `caveats` the lines a person is shown before trusting the read, a remote a `--fetch` could not reach among them, `mappings` each mapping (the pair, `force`, `only`, `ignore`, `hooks`), and `configuration` the files it was read from, the backups folder and the variables the mappings name.
 - **A mapping in `status` does not say whether it is invalid.** Validity belongs to a direction, and `status` reads both; the `skipped` of a `push` or a `pull` says it for its own.
 - **A preview:** `rows` is what an apply would change (`kind`, `orphan` and the pair), in the order the plain preview lists them, and `hooks` the commands it would run.
-- **An apply:** `written` and `removed` are pairs, `failed` each row that was not applied, as its pair and its `error`, `hooks` each command with whether it `succeeded` and its `stderr`, and `backup` the folder holding what a pull replaced, or `null`.
+- **An apply:** `written` and `removed` are the pairs of the rows it applied, each row's own, `failed` each row that was not applied, as its pair and its `error`, `hooks` each command with whether it `succeeded` and its `stderr`, and `backup` the folder holding what a pull replaced, or `null`.
 - **`skipped`** is each mapping the run left out as invalid, as its pair with the `reason` and the `fix`, in a preview and in an apply.
-- **stdout holds the document and nothing else; stderr holds everything else.** A failure is one JSON object on stderr: `error` is the reason, and `next` the command that gets past it, quoted so that it runs as pasted, or `null` when the reason names an edit and no command. Both are read from the error's own fields, never recovered from its message.
+- **stdout holds the document and nothing else; stderr holds everything else.** A failure is one JSON object on stderr: `error` is the reason, `file` the file to edit or the path that could not be read, or `null`, and `next` the command that gets past it, quoted so that it runs as pasted, or `null` when the reason names an edit and no command. Both are read from the error's own fields, never recovered from its message.
 - **A document can come with a failure.** An apply that wrote some rows and failed others, and a `status` that could not compare, each print their document, which says what happened, and the failure object beside it.
 - **`--json` never opens the cockpit and never asks.** `--apply --json` without `--yes` is a usage error, since nothing could confirm it. `--quiet`, `--verbose`, `--diff-content` and `--no-tui` arrange the other faces and are refused beside `--json`.
 - **A usage error is the argument parser's**: exit `2` and prose on stderr, before any face is chosen.
@@ -54,14 +54,14 @@ dotsync palette   [--json]
 | Code | Meaning |
 | --- | --- |
 | `0` | Everything asked for happened; `status` could read both sides. |
-| `1` | It could not start, or a file or a hook failed; `status` could not compare the two sides. |
+| `1` | It could not start, a file or a hook failed, or every mapping was skipped; `status` could not compare the two sides. |
 | `2` | The command line is not one dotsync accepts. |
-| `3` | `status --exit-code`: the sides differ, and every file leans one way. |
+| `3` | `status --exit-code`: the sides differ, and no file needs a person: each leans to a push or to a pull. |
 | `4` | `status --exit-code`: at least one file needs a direction picked. |
 
 `dotsync --help` lists them.
 
-**Exit `0` means everything asked for happened, on every face.** A row that could not be written, a hook that failed, and a read that could not compare are each exit `1`, decided in the one function a read and a run both return through. A run that failed rows used to exit `0`. The plain lines are unchanged: they already say what failed, so the plain face adds nothing to stderr, and only the code differs.
+**Exit `0` means everything asked for happened, on every headless face;** the cockpit, which a person watches, always exits `0`. A row that could not be written, a hook that failed, and a read that could not compare are each exit `1`, decided in the one function a read and a run both return through. An apply in which every mapping was skipped as invalid is exit `1` too: nothing it was asked to do happened. One in which some were skipped and the rest succeeded is exit `0`, and `skipped` says which. A run that failed rows used to exit `0`. The plain lines are unchanged: they already say what failed, so the plain face adds nothing to stderr, and only the code differs.
 
 ### One face a run
 

@@ -35,6 +35,6 @@ dotsync status --json
 dotsync status --fetch --exit-code && echo "nothing to sync"
 ```
 
-With `--exit-code`, `status` exits `0` when the sides agree, `3` when they differ and every file leans one way, `4` when at least one needs a person to pick a direction, and `1` when it could not compare them. Without it, `status` exits `0` whenever it could read.
+With `--exit-code`, `status` exits `0` when the sides agree, `3` when they differ and each file leans to a push or to a pull, `4` when at least one needs a person to pick a direction, and `1` when it could not compare them. Without it, `status` exits `0` whenever it could read.
 
 How the read works: [the drift explainer](../architecture/drift.md) and [ADR 0008](../architecture/decisions/0008-classify-drift-against-the-last-synced-content.md).

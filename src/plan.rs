@@ -269,9 +269,11 @@ pub fn changed_for_hooks(mapping: &Mapping, diff: &Diff, force_hooks: bool) -> O
 /// What applying did.
 #[derive(Debug, Default)]
 pub struct Report {
-    pub written: Vec<String>,
-    pub removed: Vec<String>,
-    pub failures: Vec<(String, TransferError)>,
+    pub written: Vec<Row>,
+    pub removed: Vec<Row>,
+    pub failures: Vec<(Row, TransferError)>,
+    /// Every mapping was left out as invalid, so nothing asked for was tried.
+    pub all_skipped: bool,
     /// The folder the overwritten files were copied to first.
     pub backup: Option<String>,
     /// Older backups deleted to keep the newest ones.
@@ -303,12 +305,15 @@ impl Report {
         }
         line
     }
-}
 
-impl Report {
-    /// What was asked and did not happen: the rows and the hooks that failed.
-    /// `None` when everything did.
+    /// What was asked and did not happen: the rows and the hooks that failed,
+    /// or that no mapping could be tried at all. `None` when what could be
+    /// tried succeeded; a mapping skipped beside one that applied is no
+    /// shortfall.
     pub fn shortfall(&self) -> Option<String> {
+        if self.all_skipped {
+            return Some("every mapping was skipped".to_string());
+        }
         let hooks = self.hooks.iter().filter(|hook| !hook.succeeded).count();
         let parts: Vec<String> = [(self.failures.len(), "file"), (hooks, "hook")]
             .into_iter()
@@ -370,7 +375,10 @@ pub fn apply_rows(
     rows: &[Row],
     state: &mut SyncState,
 ) -> Report {
-    let mut report = Report::default();
+    let mut report = Report {
+        all_skipped: !mappings.is_empty() && !mappings.iter().any(Mapping::valid),
+        ..Report::default()
+    };
     let mut backup = (direction == Direction::Pull).then(|| Backup::new(config));
     let mut touched: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     // Removals first: a file may take the place of a folder they empty.
@@ -389,16 +397,16 @@ pub fn apply_rows(
             .map_or(Ok(()), |kept| kept.save(&change.dest));
         let result = saved.and_then(|()| write(change, &mappings[row.mapping]));
         match result {
-            Err(error) => report.failures.push((change.display.clone(), error)),
+            Err(error) => report.failures.push((row.clone(), error)),
             Ok(()) => {
                 record_synced(state, direction, change);
                 if change.kind == Kind::Removed {
-                    report.removed.push(change.display.clone());
+                    report.removed.push(row.clone());
                 } else {
                     if let Some(kept) = &mut backup {
                         kept.placed(&change.dest);
                     }
-                    report.written.push(change.display.clone());
+                    report.written.push(row.clone());
                     touched
                         .entry(row.mapping)
                         .or_default()
@@ -603,7 +611,7 @@ mod tests {
             &mut state,
         );
 
-        assert_eq!(report.written, ["$ROOT/mirror/a"]);
+        assert_eq!(report.written, rows[..1]);
         assert_eq!(world.read("mirror/a"), "a");
         assert!(!exists(&world.at("mirror/b")));
         assert_eq!(displays(&world.plan(&config).rows()), ["$ROOT/mirror/b"]);
@@ -655,7 +663,7 @@ mod tests {
 
         let report = apply_rows(&config, Direction::Push, &plan.mappings, &rows, &mut state);
 
-        assert_eq!(report.removed, ["$ROOT/mirror/old/stale"]);
+        assert_eq!(report.removed[0].change.dest, world.at("mirror/old/stale"));
         assert!(!exists(&world.at("mirror/old")));
     }
 

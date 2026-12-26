@@ -10,9 +10,9 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Added
 
-- **`--json` on `status`, `push` and `pull`.** `status --json` is one document holding the drift rows, the mirror's repositories, the caveats, the mappings and the configuration. `push --json` and `pull --json` print the rows a run would change, and with `--apply --yes` what was written, removed, skipped and failed. Every document names a pair of paths as `machine` and `mirror`. Stdout holds the document and nothing else; a failure is one JSON object on stderr with the reason and the next command; the cockpit never opens and nothing is asked. The new [agents guide](docs/guides/agents.md) describes the documents ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
+- **`--json` on `status`, `push` and `pull`.** `status --json` is one document holding the drift rows, the mirror's repositories, the caveats, the mappings and the configuration. `push --json` and `pull --json` print the rows a run would change, and with `--apply --yes` what was written, removed, skipped and failed. Every document names a pair of paths as `machine` and `mirror`. Stdout holds the document and nothing else; a failure is one JSON object on stderr with the reason, the file it is about and the next command; the cockpit never opens and nothing is asked. The new [agents guide](docs/guides/agents.md) describes the documents ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
 
-- **`status --exit-code`** answers `0` when the sides agree, `3` when they differ and every file leans one way, and `4` when at least one needs a direction, as `drift` did. `dotsync --help` lists every exit code.
+- **`status --exit-code`** answers `0` when the sides agree, `3` when they differ and each file leans to a push or to a pull, and `4` when at least one needs a direction, as `drift` did. `dotsync --help` lists every exit code.
 
 - **The full view after `enter` ticks the file and steps to the next.** `space` ticks the file and opens the next one, as it does in the list, and `J/K` step between files; the title shows whether the file is ticked and its place in the list, and the footer and the key list name both keys. Paging stays on `pgup`/`pgdn`.
 
@@ -20,7 +20,7 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Changed
 
-- **Breaking: a run exits `1` when a file or a hook failed.** It exited `0`. Its lines are unchanged. Exit `0` now means everything asked for happened, on the plain lines and under `--json` alike ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
+- **Breaking: a run exits `1` when a file or a hook failed, or when every mapping was skipped.** It exited `0`. Its lines are unchanged. Exit `0` now means everything asked for happened, on the plain lines and under `--json` alike ([ADR 0017](docs/architecture/decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
 
 - **A `--fetch` that cannot reach the mirror's remote says so,** as a caveat. It said nothing.
 

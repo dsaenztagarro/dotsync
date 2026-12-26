@@ -1,6 +1,7 @@
 //! Filesystem predicates that follow symlinks, the size-first comparison, and
 //! the walk the diff engine and the transfer share.
 
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -21,14 +22,31 @@ pub fn is_symlink(path: &str) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
-/// Whether two regular files differ: one stat each, and bytes only when the
-/// sizes agree.
-/// Puts the path ahead of an error about it: the system's own message names
-/// none.
-fn at(path: &str) -> impl Fn(io::Error) -> io::Error + '_ {
-    move |error| io::Error::new(error.kind(), format!("{path}: {error}"))
+/// A path that could not be read, and why: the system's own error names no
+/// path.
+#[derive(Debug)]
+pub struct Unreadable {
+    pub path: String,
+    cause: io::Error,
 }
 
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.cause)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+fn at(path: &str) -> impl Fn(io::Error) -> io::Error + '_ {
+    move |cause| {
+        let path = path.to_string();
+        io::Error::new(cause.kind(), Unreadable { path, cause })
+    }
+}
+
+/// Whether two regular files differ: one stat each, and bytes only when the
+/// sizes agree.
 pub fn files_differ(a: &str, b: &str) -> io::Result<bool> {
     if fs::metadata(a).map_err(at(a))?.len() != fs::metadata(b).map_err(at(b))?.len() {
         return Ok(true);

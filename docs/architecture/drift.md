@@ -41,7 +41,7 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 **The read runs in two stages.** `drift::read` walks the sides and classifies every row the record can, listing the rows that wait on the history in `Drift::unsettled` with the reason *reading the mirror's history*; `drift::settle` answers them through `History` and sorts again. A piped or `--json` `status` does both before printing; the cockpit draws the first and lands the second when it arrives.
 
-**The same read has three faces,** all of them `dotsync status`. At a terminal it opens the cockpit on it. In a pipe it prints one field-ordered line a file and one a repository. Under `--json` the rows, the repositories and the caveats are three keys of one document, beside the mappings and the configuration. It exits 0 whenever it could read; `--exit-code` asks it to answer 0 when the two sides agree, 3 when every difference leans, and 4 when one needs a person ([ADR 0017](decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
+**The same read has three faces,** all of them `dotsync status`. At a terminal it opens the cockpit on it. In a pipe it prints one field-ordered line a file and one a repository. Under `--json` the rows, the repositories and the caveats are three keys of one document, beside the mappings and the configuration. It exits 0 whenever it could read; `--exit-code` asks it to answer 0 when the two sides agree, 3 when every difference leans, some to a push and some to a pull or all one way, and 4 when one needs a person ([ADR 0017](decisions/0017-status-is-the-one-read-and-every-answer-has-a-json-face.md)).
 
 ## Failure modes
 

@@ -83,7 +83,8 @@ pub struct ConfigError {
     pub message: String,
     pub chain: Vec<String>,
     pub kind: ConfigErrorKind,
-    /// The file that was looked for, when the error is that it is missing.
+    /// The file to edit, or to write when the error is that it is missing:
+    /// the last of `chain`.
     pub file: Option<String>,
 }
 
@@ -129,6 +130,7 @@ impl ConfigError {
 
     pub fn through(mut self, chain: &[String]) -> ConfigError {
         self.chain = chain.to_vec();
+        self.file = chain.last().cloned();
         self
     }
 }

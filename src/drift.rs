@@ -157,7 +157,7 @@ impl Drift {
         self.mappings
             .iter()
             .find(|one| one.invalidity().as_ref() == Some(&missing))
-            .map(|one| format!("{}: {reason} — {fix}", one.original_dest()))
+            .map(|one| format!("{}: {reason} — {fix}", one.dest()))
     }
 
     /// What a person should know before trusting the read.

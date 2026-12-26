@@ -14,7 +14,8 @@ use serde_json::json;
 use crate::cockpit::{self, Session};
 use crate::config::{self, Config, Direction};
 use crate::drift::{self, Drift, Lean, Presence};
-use crate::error::{ConfigError, Error, Result};
+use crate::error::{ConfigErrorKind, Error, Result};
+use crate::fsutil;
 use crate::hook;
 use crate::outcome::Outcome;
 use crate::paths::{self, Env};
@@ -29,16 +30,16 @@ use crate::watch;
 pub const EXIT_OK: i32 = 0;
 /// The run could not start or finish.
 pub const EXIT_FAILED: i32 = 1;
-/// `status --exit-code`: the two sides differ, and every difference leans one way.
+/// `status --exit-code`: the two sides differ, and every difference leans, to a push or to a pull.
 pub const EXIT_DRIFT: i32 = 3;
 /// `status --exit-code`: at least one difference needs a person to pick a direction.
 pub const EXIT_UNDECIDED: i32 = 4;
 
 const EXIT_CODES: &str = "Exit codes:
   0  everything asked for happened; `status` could read both sides
-  1  it could not start, or a file or a hook failed; `status` could not compare the two sides
+  1  it could not start, a file or a hook failed, or every mapping was skipped; `status` could not compare the two sides
   2  the command line is not one dotsync accepts
-  3  `status --exit-code`: the sides differ, and every file leans one way
+  3  `status --exit-code`: the sides differ, and no file needs a person: each leans to a push or a pull
   4  `status --exit-code`: at least one file needs a direction picked";
 
 #[derive(Parser)]
@@ -115,7 +116,7 @@ struct StatusArgs {
     /// Print one JSON document instead of lines
     #[arg(long, conflicts_with = "no_tui")]
     json: bool,
-    /// Answer in the exit code: 0 the sides agree, 3 every file leans one way, 4 one needs a direction
+    /// Answer in the exit code: 0 the sides agree, 3 each file leans to a push or a pull, 4 one needs a direction
     #[arg(long, conflicts_with = "no_tui")]
     exit_code: bool,
 }
@@ -256,21 +257,24 @@ fn failed(error: &Error, face: Face, env: &Env) -> i32 {
     EXIT_FAILED
 }
 
-/// The reason, and the command that gets past it when there is one, written
-/// so that it runs as pasted.
+/// The reason, the file it is about when it is about one, and the command
+/// that gets past it when there is one, written so that it runs as pasted.
 fn failure(error: &Error) -> serde_json::Value {
-    match error {
-        Error::Config(ConfigError {
-            message,
-            file: Some(file),
-            ..
-        }) => json!({
-            "error": message,
-            "next": format!("dotsync setup -c {}", hook::shell_escape(file)),
-        }),
-        Error::Config(config) => json!({ "error": config.message, "next": null }),
-        _ => json!({ "error": error.to_string(), "next": null }),
-    }
+    let unreadable = |error: &io::Error| {
+        let inner = error.get_ref()?.downcast_ref::<fsutil::Unreadable>()?;
+        Some(inner.path.clone())
+    };
+    let (reason, file, next) = match error {
+        Error::Config(config) => {
+            let setup = |file: &String| format!("dotsync setup -c {}", hook::shell_escape(file));
+            let missing = config.kind == ConfigErrorKind::Missing;
+            let next = config.file.as_ref().filter(|_| missing).map(setup);
+            (config.message.clone(), config.file.clone(), next)
+        }
+        Error::Io(error) => (error.to_string(), unreadable(error), None),
+        _ => (error.to_string(), None, None),
+    };
+    json!({ "error": reason, "file": file, "next": next })
 }
 
 fn config_path(given: &Option<String>, env: &Env) -> String {

@@ -200,7 +200,8 @@ fn git(world: &World, args: &[&str]) {
         .arg("-C")
         .arg(world.at("mirror"))
         .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(["-c", "commit.gpgsign=false"])
+        .args(["-c", "commit.gpgsign=false", "-c", "gc.auto=0"])
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .output()
         .unwrap();
@@ -278,7 +279,9 @@ fn status_json_with_the_mirror_missing_exits_1_and_says_why_in_its_caveats_and_o
     let world =
         World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
     world.write("local/f", "x");
-    let reason = "$ROOT/dotfiles: destination folder does not exist, and no git repository holds it — clone the mirror, or create the folder";
+    let reason = format!("{}: destination", world.at("dotfiles"));
+    let reason = reason
+        + " folder does not exist, and no git repository holds it — clone the mirror, or create the folder";
 
     let output = world.run(&["status", "--json"]);
 
@@ -289,7 +292,7 @@ fn status_json_with_the_mirror_missing_exits_1_and_says_why_in_its_caveats_and_o
     let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(
         failure,
-        serde_json::json!({ "error": reason, "next": null })
+        serde_json::json!({ "error": reason, "file": null, "next": null })
     );
 }
 
@@ -461,6 +464,63 @@ fn pull_json_apply_yes_reports_what_it_wrote_skipped_and_failed() {
     assert_eq!(world.read("local/edited"), "theirs");
     assert!(!world.exists("forced/stale"));
     assert_eq!(world.read("local/thing/kept"), "a folder in its place");
+    assert_eq!(output.status.code(), Some(1), "a row failed");
+}
+
+#[test]
+fn two_mappings_writing_one_mirror_file_each_appear_in_written_with_their_own_machine_path() {
+    let world = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local/one\"\nremote = \"$ROOT/mirror\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/local/two\"\nremote = \"$ROOT/mirror\"\n",
+    );
+    world.write("local/one/f", "from one");
+    world.write("local/two/f", "from two");
+    let report = world.json(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(
+        report["written"],
+        serde_json::json!([
+            { "machine": world.at("local/one/f"), "mirror": world.at("mirror/f") },
+            { "machine": world.at("local/two/f"), "mirror": world.at("mirror/f") },
+        ])
+    );
+    assert_eq!(world.read("mirror/f"), "from two");
+}
+
+#[test]
+fn an_apply_in_which_every_mapping_was_skipped_exits_1_and_one_beside_a_mapping_that_applied_exits_0()
+ {
+    let none =
+        World::new("[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/dotfiles\"\n");
+    none.write("local/f", "x");
+    let output = none.run(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["skipped"][0]["mirror"], none.at("dotfiles"));
+    assert_eq!(report["written"], serde_json::json!([]));
+    let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(
+        failure,
+        serde_json::json!({ "error": "every mapping was skipped", "file": null, "next": null })
+    );
+    let plain = none.run(&["push", "--apply", "--yes"]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert_eq!(
+        none.run(&["push", "--json"]).status.code(),
+        Some(0),
+        "a preview"
+    );
+
+    let some = World::new(
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\n\n\
+         [[sync.mappings]]\nlocal = \"$ROOT/home\"\nremote = \"$NOWHERE_SET/home\"\n",
+    );
+    some.write("local/f", "x");
+    for face in [&["--json"][..], &[]] {
+        let output = some.run(&[&["push", "--apply", "--yes"], face].concat());
+        assert_eq!(output.status.code(), Some(0), "{face:?}");
+    }
+    let report = some.json(&["push", "--json", "--apply", "--yes"]);
+    assert_eq!(report["skipped"][0]["mirror"], "$NOWHERE_SET/home");
 }
 
 #[test]
@@ -485,7 +545,7 @@ fn an_apply_that_could_not_write_a_row_exits_1_and_names_it_in_failed() {
     let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(
         failure,
-        serde_json::json!({ "error": "1 file failed", "next": null })
+        serde_json::json!({ "error": "1 file failed", "file": null, "next": null })
     );
 
     let plain = world.run(&["push", "--apply", "--yes"]);
@@ -518,7 +578,7 @@ fn a_hook_that_failed_exits_1_whichever_face_answers() {
     let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(
         failure,
-        serde_json::json!({ "error": "1 hook failed", "next": null })
+        serde_json::json!({ "error": "1 hook failed", "file": null, "next": null })
     );
 }
 
@@ -565,6 +625,7 @@ fn with_json_a_configuration_that_cannot_load_is_one_object_on_stderr_naming_the
             failure,
             serde_json::json!({
                 "error": format!("Config file not found: {nowhere}"),
+                "file": nowhere,
                 "next": format!("dotsync setup -c {nowhere}"),
             }),
             "{verb}"
@@ -600,6 +661,7 @@ fn with_json_a_configuration_that_cannot_load_is_one_object_on_stderr_naming_the
         failure,
         serde_json::json!({
             "error": "Config Error: Configuration error in sync.mappings #1: Each mapping must have 'local' and 'remote' keys.",
+            "file": world.at("dotsync.toml"),
             "next": null,
         })
     );
@@ -617,11 +679,8 @@ fn a_folder_that_cannot_be_read_stops_the_run_with_its_path() {
 
     assert_eq!(output.status.code(), Some(1));
     let failure: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(
-        failure["error"].as_str().unwrap().split(": ").next(),
-        Some(locked.as_str()),
-        "{failure}"
-    );
+    assert_eq!(failure["file"], locked, "{failure}");
+    assert_eq!(failure["next"], serde_json::Value::Null);
 }
 
 #[test]
@@ -1858,9 +1917,10 @@ fn a_push_never_founds_the_repository_the_mirror_is_and_says_what_to_do() {
     let status = world.json(&["status", "--json"]);
     assert_eq!(
         status["caveats"],
-        serde_json::json!([
-            "$ROOT/dotfiles/config/nvim: destination folder does not exist, and no git repository holds it — clone the mirror, or create the folder"
-        ])
+        serde_json::json!([format!(
+            "{}: destination folder does not exist, and no git repository holds it — clone the mirror, or create the folder",
+            world.at("dotfiles/config/nvim")
+        )])
     );
 
     fs::create_dir_all(world.at("dotfiles/.git")).unwrap();

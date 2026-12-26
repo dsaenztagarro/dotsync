@@ -260,7 +260,11 @@ impl Run<'_> {
             }
         }
         for orphan in &plan.orphans {
-            if report.removed.contains(&orphan.path) {
+            if report
+                .removed
+                .iter()
+                .any(|row| row.orphan && row.change.dest == orphan.path)
+            {
                 self.log.log(
                     &format!("{}{}", self.icons.removed, orphan.path),
                     self.colors.removals.or(Some(88)),
@@ -397,7 +401,6 @@ pub fn document(
         &config.manifests_root(),
         filter,
     )?;
-    let rows = rows_to_apply(&plan);
     let of = |row: &Row, rest: Value| sided(direction, &row.change.src, &row.change.dest, rest);
     let skipped: Vec<Value> = plan
         .mappings
@@ -409,7 +412,7 @@ pub fn document(
         })
         .collect();
     if !options.apply {
-        let rows: Vec<Value> = rows
+        let rows: Vec<Value> = rows_to_apply(&plan)
             .iter()
             .map(|row| {
                 of(
@@ -432,21 +435,12 @@ pub fn document(
         return Ok((document, None));
     }
     let report = apply(config, options, filter, &plan);
-    let named = |display: &String, rest: Value| {
-        rows.iter()
-            .find(|row| &row.change.display == display)
-            .map(|row| of(row, rest))
-    };
-    let paths = |displays: &[String]| -> Vec<Value> {
-        displays
-            .iter()
-            .filter_map(|display| named(display, json!({})))
-            .collect()
-    };
+    let pairs =
+        |rows: &[Row]| -> Vec<Value> { rows.iter().map(|row| of(row, json!({}))).collect() };
     let failed: Vec<Value> = report
         .failures
         .iter()
-        .filter_map(|(display, error)| named(display, json!({ "error": error.message() })))
+        .map(|(row, error)| of(row, json!({ "error": error.message() })))
         .collect();
     let hooks: Vec<Value> = report
         .hooks
@@ -461,8 +455,8 @@ pub fn document(
         .collect();
     let document = json!({
         "direction": direction.word(),
-        "written": paths(&report.written),
-        "removed": paths(&report.removed),
+        "written": pairs(&report.written),
+        "removed": pairs(&report.removed),
         "failed": failed,
         "skipped": skipped,
         "hooks": hooks,
@@ -471,15 +465,16 @@ pub fn document(
     Ok((document, report.shortfall()))
 }
 
-/// Each configuration file a run would move, with what that means, as one
-/// line a person or a program reads before trusting the read.
+/// Each configuration file a run would move, by its whole path, with what
+/// that means, as one line a person or a program reads before trusting the
+/// read.
 pub fn self_reference_caveats(config: &Config, mappings: &[Mapping]) -> Vec<String> {
     self_references(mappings, config.provenance())
         .iter()
         .map(|reference| {
             format!(
                 "{} is {}",
-                paths::tilde(&reference.config_file, config.env()),
+                reference.config_file,
                 self_reference_words(reference.role).join(" ")
             )
         })
