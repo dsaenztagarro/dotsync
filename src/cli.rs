@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::cockpit::{self, Session};
 use crate::config::{self, Config, Direction};
 use crate::drift::{self, Lean, Presence};
-use crate::error::{ConfigError, Error};
+use crate::error::ConfigError;
 use crate::outcome::Outcome;
 use crate::paths::{self, Env};
 use crate::plan::Filter;
@@ -36,23 +36,26 @@ pub const EXIT_UNDECIDED: i32 = 4;
 #[command(
     name = "dotsync",
     version,
-    about = "Manage and synchronize your dotfiles across machines"
+    about = "Manage and synchronize your dotfiles across machines",
+    long_about = "Manage and synchronize your dotfiles across machines.\n\nWith no command, dotsync runs `status`.",
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    /// What a run with no command takes: it is `status`.
+    #[command(flatten)]
+    status: StatusArgs,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Show where machine and mirror disagree, the mappings and the config (the default)
+    Status(StatusArgs),
     /// Sync mirror -> machine (preview by default)
     Pull(SyncArgs),
     /// Sync machine -> mirror (preview by default)
     Push(SyncArgs),
-    /// Preview machine -> mirror changes without applying
-    Diff(ReadArgs),
-    /// Show where machine and mirror disagree, the mappings and the config
-    Status(StatusArgs),
     /// Print each file machine and mirror disagree on, and which way it leans
     Drift(DriftArgs),
     /// Print each mapping: its flags, its scope, its path and where it goes
@@ -60,36 +63,43 @@ enum Command {
     /// Watch sources and sync changes live (Ctrl+C to exit)
     Watch(WatchArgs),
     /// Write a starter configuration file
-    #[command(alias = "init")]
     Setup(SetupArgs),
     /// Print the colours this terminal is drawn with
     Palette(PaletteArgs),
 }
 
-/// What `push` and `pull` take: a read's flags, and the ones that write.
+/// What `push` and `pull` take.
 #[derive(Args)]
 struct SyncArgs {
+    /// Narrow the run to these files or folders
+    paths: Vec<String>,
     #[command(flatten)]
-    read: ReadArgs,
-    /// Apply changes (default is a dry-run preview)
+    show: ShowArgs,
+    /// Apply changes (default is a preview)
     #[arg(short, long)]
     apply: bool,
-    /// Preview changes without applying (default)
-    #[arg(long)]
-    dry_run: bool,
     /// Skip the confirmation prompt
     #[arg(short, long)]
     yes: bool,
+    /// Suppress the differences section
+    #[arg(short, long)]
+    quiet: bool,
+    /// Run hooks even when nothing changed
+    #[arg(long)]
+    force_hooks: bool,
+    /// Show unified content diffs for modified files
+    #[arg(long)]
+    diff_content: bool,
+    /// Ask the mirror's git remote what it has before reading
+    #[arg(long)]
+    fetch: bool,
 }
 
-/// What `status` takes: it always shows the options and the mappings.
+/// What `status`, and a run with no command, takes.
 #[derive(Args)]
 struct StatusArgs {
     #[command(flatten)]
     show: ShowArgs,
-    /// Show referenced environment variables
-    #[arg(long)]
-    show_env: bool,
     /// Ask the mirror's git remote what it has before reading
     #[arg(long)]
     fetch: bool,
@@ -100,60 +110,21 @@ struct StatusArgs {
 struct WatchArgs {
     #[command(flatten)]
     show: ShowArgs,
-    /// Show the mappings table
-    #[arg(long)]
-    show_mappings: bool,
+    /// Suppress the line that says it is listening
+    #[arg(short, long)]
+    quiet: bool,
 }
 
-/// What a verb that lists differences takes.
-#[derive(Args, Default)]
-struct ReadArgs {
-    /// Narrow the run to these files or folders
-    paths: Vec<String>,
-    #[command(flatten)]
-    show: ShowArgs,
-    /// Run hooks even when nothing changed
-    #[arg(long)]
-    force_hooks: bool,
-    /// Show the mappings table
-    #[arg(long)]
-    show_mappings: bool,
-    /// Show referenced environment variables
-    #[arg(long)]
-    show_env: bool,
-    /// Show the resolved options
-    #[arg(long)]
-    show_options: bool,
-    /// Show only config/options
-    #[arg(long)]
-    only_config: bool,
-    /// Show only the mappings table
-    #[arg(long)]
-    only_mappings: bool,
-    /// Show unified content diffs for modified files
-    #[arg(long)]
-    diff_content: bool,
-    /// Ask the mirror's git remote what it has before reading
-    #[arg(long)]
-    fetch: bool,
-}
-
-/// What every verb that prints sections takes.
-#[derive(Args, Default)]
+/// What every verb with a cockpit and plain sections takes.
+#[derive(Args)]
 struct ShowArgs {
     /// Path to the config file
     #[arg(short, long)]
     config: Option<String>,
-    /// Suppress the differences section
-    #[arg(short, long)]
-    quiet: bool,
     /// Show all output sections
     #[arg(short, long)]
     verbose: bool,
-    /// Show the mappings and differences legends
-    #[arg(long)]
-    legend: bool,
-    /// Print classic line output instead of the interactive screen
+    /// Print plain line output instead of the interactive screen
     #[arg(long)]
     no_tui: bool,
 }
@@ -211,25 +182,15 @@ fn fail(error: impl std::fmt::Display) -> i32 {
     EXIT_FAILED
 }
 
-/// Parses the arguments and runs the verb, returning the exit code.
+/// Parses the arguments and runs the verb, returning the exit code. No verb
+/// is `status` (ADR 0016).
 pub fn main() -> i32 {
     let cli = Cli::parse();
     let env = Env::process();
-    match cli.command {
-        Command::Pull(args) => sync("pull", Direction::Pull, args, &env),
-        Command::Push(args) => sync("push", Direction::Push, args, &env),
-        Command::Diff(args) => sync("diff", Direction::Push, args.into(), &env),
-        Command::Status(args) => {
-            let read = ReadArgs {
-                show: args.show,
-                show_env: args.show_env,
-                fetch: args.fetch,
-                only_config: true,
-                only_mappings: true,
-                ..ReadArgs::default()
-            };
-            sync("status", Direction::Push, read.into(), &env)
-        }
+    match cli.command.unwrap_or(Command::Status(cli.status)) {
+        Command::Pull(args) => sync(Direction::Pull, Asked::pull(&args), &env),
+        Command::Push(args) => sync(Direction::Push, Asked::push(&args), &env),
+        Command::Status(args) => sync(Direction::Push, Asked::status(&args), &env),
         Command::Drift(args) => drift_verb(&args, &env),
         Command::Mappings(args) => mappings_verb(&args, &env),
         Command::Watch(args) => watch_verb(&args, &env),
@@ -238,38 +199,58 @@ pub fn main() -> i32 {
     }
 }
 
-impl From<ReadArgs> for SyncArgs {
-    fn from(read: ReadArgs) -> SyncArgs {
-        SyncArgs {
-            read,
-            apply: false,
-            dry_run: false,
-            yes: false,
+/// What a `push`, a `pull` or a `status` asked for, in one shape.
+struct Asked<'a> {
+    options: Options,
+    show: &'a ShowArgs,
+    paths: &'a [String],
+    fetch: bool,
+}
+
+impl<'a> Asked<'a> {
+    fn pull(args: &'a SyncArgs) -> Asked<'a> {
+        Asked::run("pull", args)
+    }
+
+    fn push(args: &'a SyncArgs) -> Asked<'a> {
+        Asked::run("push", args)
+    }
+
+    fn run(command: &str, args: &'a SyncArgs) -> Asked<'a> {
+        Asked {
+            options: Options {
+                command: command.to_string(),
+                apply: args.apply,
+                yes: args.yes,
+                quiet: args.quiet,
+                verbose: args.show.verbose,
+                force_hooks: args.force_hooks,
+                diff_content: args.diff_content,
+                config_only: false,
+            },
+            show: &args.show,
+            paths: &args.paths,
+            fetch: args.fetch,
+        }
+    }
+
+    fn status(args: &'a StatusArgs) -> Asked<'a> {
+        Asked {
+            options: Options {
+                command: "status".to_string(),
+                verbose: args.show.verbose,
+                config_only: true,
+                ..Options::default()
+            },
+            show: &args.show,
+            paths: &[],
+            fetch: args.fetch,
         }
     }
 }
 
 fn config_path(given: &Option<String>, env: &Env) -> String {
     given.clone().unwrap_or_else(|| config::default_path(env))
-}
-
-fn options(command: &str, args: &SyncArgs) -> Options {
-    let (read, show) = (&args.read, &args.read.show);
-    Options {
-        command: command.to_string(),
-        apply: args.apply && !args.dry_run,
-        yes: args.yes,
-        quiet: show.quiet,
-        verbose: show.verbose,
-        force_hooks: read.force_hooks,
-        legend: show.legend,
-        show_mappings: read.show_mappings,
-        show_env: read.show_env,
-        show_options: read.show_options,
-        only_config: read.only_config,
-        only_mappings: read.only_mappings,
-        diff_content: read.diff_content,
-    }
 }
 
 fn palette_for(config: Option<&Config>, env: &Env, terminal: bool) -> Palette {
@@ -311,36 +292,35 @@ fn config_failed(error: &ConfigError, env: &Env) -> i32 {
     EXIT_FAILED
 }
 
-fn sync(command: &str, direction: Direction, args: SyncArgs, env: &Env) -> i32 {
-    let options = options(command, &args);
+fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
+    let Asked {
+        options,
+        show,
+        paths,
+        fetch,
+    } = asked;
     let preview = !options.apply && !options.quiet && !options.yes;
     let stdout_tty = io::stdout().is_terminal();
-    let cockpit = preview
-        && tui_enabled(
-            env,
-            io::stdin().is_terminal(),
-            stdout_tty,
-            args.read.show.no_tui,
-        );
-    let path = config_path(&args.read.show.config, env);
+    let cockpit = preview && tui_enabled(env, io::stdin().is_terminal(), stdout_tty, show.no_tui);
+    let path = config_path(&show.config, env);
 
     let config = match Config::load(&path, direction, env) {
         Ok(config) => config,
         Err(error) => return load_failed(&error, cockpit, env),
     };
-    let filter = Filter::new(&args.read.paths, config.env());
+    let filter = Filter::new(paths, config.env());
     let glyphs = GlyphSet::load(config.raw());
 
     if cockpit {
         let session = Session {
             palette: palette_for(Some(&config), env, true),
             config,
-            command: command.to_string(),
+            command: options.command.clone(),
             direction,
             options,
             filter,
         };
-        return match cockpit::term::run(session, args.read.fetch) {
+        return match cockpit::term::run(session, fetch) {
             Ok(line) => {
                 println!("{line}");
                 EXIT_OK
@@ -380,9 +360,9 @@ fn watch_verb(args: &WatchArgs, env: &Env) -> i32 {
     let path = config_path(&args.show.config, env);
     let config = match Config::load_watch(&path, env) {
         Ok(config) => config,
-        Err(error) => return fail(error),
+        Err(error) => return config_failed(&error, env),
     };
-    let screen = !args.show.quiet
+    let screen = !args.quiet
         && tui_enabled(
             env,
             io::stdin().is_terminal(),
@@ -406,10 +386,8 @@ fn watch_verb(args: &WatchArgs, env: &Env) -> i32 {
     let mut log = Logger::new(&mut out, colour_on(env, io::stdout().is_terminal()));
     let icons = ui::icons(GlyphSet::load(config.raw()), config.raw());
     let options = Options {
-        quiet: args.show.quiet,
+        quiet: args.quiet,
         verbose: args.show.verbose,
-        legend: args.show.legend,
-        show_mappings: args.show_mappings,
         ..Options::default()
     };
     let result = watch::watch(&config, &mut log, &icons, &options);
@@ -500,7 +478,7 @@ fn setup_outcome(
                     "one two-way mapping for nvim, and commented examples of the shorthands and overrides"
                         .to_string(),
                 ),
-                ("next", "edit it, then run `dotsync status`".to_string()),
+                ("next", "edit it, then run `dotsync`".to_string()),
             ],
             closing: None,
         },
@@ -656,7 +634,7 @@ fn drift_verb(args: &DriftArgs, env: &Env) -> i32 {
     let path = config_path(&args.config, env);
     let config = match Config::load(&path, Direction::Push, env) {
         Ok(config) => config,
-        Err(error) => return fail(Error::Config(error)),
+        Err(error) => return config_failed(&error, env),
     };
     let state = SyncState::load(&config.state_path());
     let found = match drift::drift(&config, &state, args.fetch) {
@@ -798,18 +776,42 @@ mod tests {
     }
 
     #[test]
-    fn a_dry_run_wins_over_apply() {
-        let cli = Cli::parse_from(["dotsync", "pull", "--apply", "--dry-run", "nvim"]);
-        let Command::Pull(args) = cli.command else {
-            panic!("pull");
-        };
-        assert!(!options("pull", &args).apply);
-        assert_eq!(args.read.paths, ["nvim"]);
+    fn no_command_is_status_and_takes_its_flags() {
+        let bare = Cli::parse_from(["dotsync"]);
+        assert!(bare.command.is_none());
+        let cli = Cli::parse_from(["dotsync", "--fetch", "-c", "/x", "--no-tui", "-v"]);
+        assert!(cli.command.is_none());
+        assert!(cli.status.fetch && cli.status.show.no_tui && cli.status.show.verbose);
+        assert_eq!(cli.status.show.config.as_deref(), Some("/x"));
+        let asked = Asked::status(&cli.status);
+        assert_eq!(asked.options.command, "status");
+        assert!(asked.options.config_only);
     }
 
     #[test]
-    fn init_is_setup_under_its_older_name() {
-        let cli = Cli::parse_from(["dotsync", "init", "--source", "/x"]);
-        assert!(matches!(cli.command, Command::Setup(_)));
+    fn a_flag_ahead_of_a_command_is_refused() {
+        assert!(Cli::try_parse_from(["dotsync", "--fetch", "pull"]).is_err());
+        assert!(Cli::try_parse_from(["dotsync", "pull", "--fetch", "nvim"]).is_ok());
+    }
+
+    #[test]
+    fn a_verb_or_a_flag_the_surface_dropped_is_refused() {
+        for args in [
+            &["diff"][..],
+            &["init"],
+            &["push", "--dry-run"],
+            &["push", "--legend"],
+            &["push", "--show-mappings"],
+            &["push", "--show-env"],
+            &["push", "--show-options"],
+            &["push", "--only-config"],
+            &["push", "--only-mappings"],
+            &["status", "--quiet"],
+            &["status", "--apply"],
+            &["--apply"],
+        ] {
+            let line = [&["dotsync"][..], args].concat();
+            assert!(Cli::try_parse_from(&line).is_err(), "{args:?}");
+        }
     }
 }

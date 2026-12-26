@@ -1,4 +1,4 @@
-//! The full-screen cockpit: what `status`, `diff`, `push` and `pull` open for
+//! The full-screen cockpit: what `status`, `push` and `pull` open for
 //! a person at a terminal. It reads a [`Snapshot`] the session computed, and
 //! everything it writes goes back through the session as an effect, so the
 //! screen's state is pure and the plain line output stays the other face of

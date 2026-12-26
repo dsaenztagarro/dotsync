@@ -159,7 +159,7 @@ fn diff_content_prints_a_unified_diff_of_each_modified_file() {
     let world = World::two_way();
     world.write("local/f", "one\ntwo\n");
     world.write("mirror/f", "one\n2\n");
-    let out = world.stdout(&["diff", "--diff-content"]);
+    let out = world.stdout(&["push", "--diff-content"]);
     assert!(
         out.contains(
             "--- a/$ROOT/mirror/f\n+++ b/$ROOT/mirror/f\n@@ -1,2 +1,2 @@\n one\n-2\n+two\n"
@@ -298,11 +298,14 @@ fn a_pipe_gets_the_plain_lines_for_a_missing_configuration_and_for_setup() {
             .output()
             .unwrap()
     };
-    let missing = run(&["status"]);
-    assert!(
-        String::from_utf8_lossy(&missing.stderr).starts_with("Config file not found: "),
-        "{missing:?}"
-    );
+    for args in [&["status"][..], &[], &["drift"], &["watch"]] {
+        let missing = run(args);
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).starts_with("Config file not found: "),
+            "{args:?} {missing:?}"
+        );
+        assert_eq!(missing.status.code(), Some(1), "{args:?}");
+    }
     let written = run(&["setup"]);
     assert!(
         String::from_utf8_lossy(&written.stdout).starts_with("Wrote starter dotsync config to "),
@@ -638,6 +641,33 @@ fn a_whole_pull_removes_what_its_only_filter_stopped_matching_and_backs_it_up() 
 }
 
 #[test]
+fn no_command_prints_into_a_pipe_what_status_prints() {
+    let world = World::two_way();
+    world.write("local/new", "x");
+    let bare = world.stdout(&[]);
+    assert_eq!(bare, world.stdout(&["status"]));
+    assert!(bare.contains("  $ROOT/local"), "{bare}");
+    assert!(!bare.contains("Differences:"), "{bare}");
+    assert_eq!(world.stdout(&["-v"]), world.stdout(&["status", "-v"]));
+}
+
+#[test]
+fn a_verb_or_a_flag_the_surface_dropped_is_a_usage_error() {
+    let world = World::two_way();
+    for args in [
+        &["diff"][..],
+        &["init"],
+        &["push", "--dry-run"],
+        &["push", "--legend"],
+        &["push", "--only-mappings"],
+        &["watch", "--show-mappings"],
+        &["status", "--show-env"],
+    ] {
+        assert_eq!(world.run(args).status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
 fn a_flag_that_would_do_nothing_is_refused() {
     let world = World::two_way();
     for flag in [
@@ -653,8 +683,8 @@ fn a_flag_that_would_do_nothing_is_refused() {
         let output = world.run(&["push", flag]);
         assert_eq!(output.status.code(), Some(2), "{flag}");
     }
-    for verb in ["diff", "status", "watch"] {
-        for flag in ["--apply", "--dry-run", "--yes"] {
+    for verb in ["status", "watch"] {
+        for flag in ["--apply", "--yes"] {
             let output = world.run(&[verb, flag, "--help"]);
             let help = String::from_utf8_lossy(&output.stdout);
             assert!(!help.contains(flag), "{verb} lists {flag}");

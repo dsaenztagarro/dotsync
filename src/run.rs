@@ -24,13 +24,9 @@ pub struct Options {
     pub quiet: bool,
     pub verbose: bool,
     pub force_hooks: bool,
-    pub legend: bool,
-    pub show_mappings: bool,
-    pub show_env: bool,
-    pub show_options: bool,
-    pub only_config: bool,
-    pub only_mappings: bool,
     pub diff_content: bool,
+    /// The options and the mappings and no differences: what `status` prints.
+    pub config_only: bool,
 }
 
 /// Which sections a run prints.
@@ -46,11 +42,11 @@ impl Sections {
     pub fn of(options: &Options) -> Sections {
         let all = options.verbose;
         Sections {
-            options: all || options.show_options || options.only_config,
-            env_vars: all || options.show_env,
-            legend: all || options.legend,
-            mappings: all || options.show_mappings || options.only_mappings || options.only_config,
-            differences: !(options.quiet || options.only_mappings || options.only_config),
+            options: all || options.config_only,
+            env_vars: all,
+            legend: all,
+            mappings: all || options.config_only,
+            differences: !(options.quiet || options.config_only),
         }
     }
 }

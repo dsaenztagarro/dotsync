@@ -14,7 +14,7 @@ It continues the Ruby gem ([`dotsync-ruby`](https://github.com/dsaenztagarro/dot
 ## What it does
 
 - **Two-way mappings** from one line per path: `[[sync.home]]`, `[[sync.xdg_config]]` and the other XDG shorthands.
-- **Drift at a glance**: `dotsync status` says which files to push, which to pull, and which changed on both sides.
+- **Drift at a glance**: `dotsync` says which files to push, which to pull, and which changed on both sides.
 - **Any file alone, either way**, from the cockpit or with `dotsync push <path>` / `dotsync pull <path>`.
 - **Safe by default**: `push` and `pull` write no file until you pass `--apply` or confirm in the cockpit, a pull backs up what it overwrites, and an invalid mapping is always reported, never silently skipped.
 - **Filters and hooks**: `force`, `only` and `ignore` with globs, and commands that run after a sync.
@@ -73,7 +73,7 @@ force = true
 Then look before you write:
 
 ```sh
-dotsync status                # what differs, and which way it leans
+dotsync                       # what differs, and which way it leans
 dotsync pull                  # preview mirror -> machine
 dotsync push --apply          # write machine -> mirror
 ```
@@ -84,9 +84,8 @@ An existing configuration from the Ruby or Go version is read as it is, with thr
 
 | Command | |
 | --- | --- |
-| `status` | where machine and mirror disagree; the cockpit on a terminal |
+| none, or `status` | where machine and mirror disagree; the cockpit on a terminal |
 | `pull`, `push` | sync one way; preview unless `--apply` |
-| `diff` | preview a push |
 | `drift`, `mappings` | the cockpit's reads as plain lines or `--json` |
 | `watch` | sync to the mirror as files change |
 | `setup` | write a starter configuration, or a `--source` pointer |
