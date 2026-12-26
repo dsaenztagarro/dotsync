@@ -16,6 +16,10 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Changed
 
+- **Breaking: `dotsync` with no command runs `status`.** It printed usage. It takes `status`'s flags, opens the cockpit at a terminal and prints `status`'s plain lines into a pipe. A flag ahead of a verb is refused as a usage error, so `dotsync --fetch pull` is written `dotsync pull --fetch` ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
+
+- **`drift` and `watch` report a configuration they cannot load as the other verbs do:** the labelled block at a terminal, the plain line elsewhere. They printed the plain line everywhere.
+
 - **A tick and the footer's enter and space caps follow the glyph set.** They are drawn from the design system's check and key decisions: an unticked row reads `[-]` in plain characters and a ticked one `[x]`, with a checkbox mark in the Unicode and Nerd Fonts sets, and the footer shows enter as `>`, `↵` or its icon and space as `_`, `⎵` or its icon.
 
 - **The loading spinner turns, and every mark follows the glyph set.** A read in flight showed one still braille frame whatever the terminal could draw; it now steps through the set's own frames. The marks on notifications, a failed read, the configuration error screen and a cut text follow the set too, so the plain set draws no Unicode mark there. A warning notification fills the footer row, and a notification too long for it drops its last part whole instead of cutting it.
@@ -26,7 +30,9 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Removed
 
-- **Breaking: `diff` and `status` no longer take `--apply`, `--dry-run` or `--yes`, `status` takes no paths, and it and `watch` take only the flags they read: `watch` takes only `--config`, `--quiet`, `--verbose`, `--legend`, `--show-mappings` and `--no-tui`.** They accepted the others and ignored them.
+- **Breaking: the `diff` verb, the `init` alias, and the flags `--dry-run`, `--legend`, `--show-mappings`, `--show-env`, `--show-options`, `--only-config` and `--only-mappings`.** Each is a usage error. `push` previews unless it is given `--apply`, so it replaces `diff` and `--dry-run`; `setup` replaces `init`; `-v` prints every section, and `mappings` prints the mappings alone ([ADR 0016](docs/architecture/decisions/0016-no-command-is-status-and-the-surface-names-nothing-twice.md)).
+
+- **Breaking: `status` and `watch` take only the flags they read.** `status` takes `--config`, `--verbose`, `--fetch` and `--no-tui`, and no paths; `watch` takes `--config`, `--quiet`, `--verbose` and `--no-tui`. They accepted `--apply`, `--yes` and the others and ignored them.
 
 - **Breaking: the flags `--create-dest`, `--only-diff`, `--trace`, `--no-legend`, `--no-config`, `--no-mappings`, `--no-diff-legend` and `--no-diff`.** Passing one is an error. `--create-dest` is no longer needed, and the others did nothing ([#46](https://github.com/dsaenztagarro/dotsync/issues/46)).
 
