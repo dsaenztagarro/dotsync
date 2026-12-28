@@ -18,6 +18,8 @@ Terminal tools answer a bare command in three ways:
 | a command line with a safe read | jj (`log`), taskwarrior (`next`), systemctl (`list-units`) | runs that named read, and prints it plainly into a pipe |
 | a command line with no default | git, gh, cargo, chezmoi | prints usage |
 
+The second is the *default command* pattern, named as a setting by jj (`ui.default-command`) and Taskwarrior (`default.command`), and documented by systemctl as `list-units` being its default command.
+
 dotsync has the second shape: a named read that writes nothing until a person confirms, with a plain face already defined for a pipe.
 
 ## Decision
@@ -57,6 +59,7 @@ dotsync palette   [--json]
 ## References
 
 - Issue [#48](https://github.com/dsaenztagarro/dotsync/issues/48).
+- The default command pattern: jj, [Default command](https://docs.jj-vcs.dev/latest/config/#default-command); Taskwarrior, `default.command` in [taskrc(5)](https://github.com/GothenburgBitFactory/taskwarrior/blob/develop/doc/man/taskrc.5.in); systemd, `list-units` in [systemctl(1)](https://www.freedesktop.org/software/systemd/man/latest/systemctl.html).
 - [ADR 0007](0007-the-cockpit-applies-one-file-at-a-time-in-either-direction.md), which says where the cockpit never opens, unchanged here.
 - [ADR 0015](0015-a-run-applies-its-rows-and-nothing-else-writes.md), whose rule on flags this applies.
 - Explainer: [the cockpit](../tui-cockpit.md). Guide: [the command line](../../guides/command-line.md).
