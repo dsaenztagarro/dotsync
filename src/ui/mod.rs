@@ -308,6 +308,15 @@ impl Theme for Palette {
     fn warning(&self) -> Color {
         self.role(tokens::WARNING)
     }
+    fn ribbon(&self) -> Color {
+        self.role(tokens::RIBBON)
+    }
+    fn ribbon_key(&self) -> Color {
+        self.role(tokens::RIBBON_KEY)
+    }
+    fn ribbon_label(&self) -> Color {
+        self.role(tokens::RIBBON_LABEL)
+    }
     fn glyphs(&self) -> Glyphs {
         Glyphs {
             level_info: self.glyph(tokens::GLYPH_LEVEL_INFO),
@@ -319,6 +328,8 @@ impl Theme for Palette {
             key_enter: self.glyph(tokens::GLYPH_KEY_ENTER),
             key_space: self.glyph(tokens::GLYPH_KEY_SPACE),
             spinner: self.glyph(tokens::GLYPH_SPINNER),
+            ribbon_open: self.glyph(tokens::GLYPH_RIBBON_OPEN),
+            ribbon_close: self.glyph(tokens::GLYPH_RIBBON_CLOSE),
         }
     }
 }
@@ -425,6 +436,9 @@ mod tests {
             tokens::WARNING,
             tokens::NOTICE_SUCCESS,
             tokens::NOTICE_WARNING,
+            tokens::RIBBON,
+            tokens::RIBBON_KEY,
+            tokens::RIBBON_LABEL,
             tokens::CHANGE_ADDED,
             tokens::CHANGE_MODIFIED,
             tokens::CHANGE_REMOVED,

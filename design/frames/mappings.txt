@@ -1,5 +1,5 @@
 dotsync  ›  pull                                         5 added · 4 modified · 3 removed · � 1 invalid
-  changes 12 ▌ mappings 27   config
+ differences 12  mappings 27  config 
 ┌ 27 mappings ────────────────────────────────────────────────────────────────────────────────────────┐
 │  FLAGS      SCOPE            PATH                DESTINATION                                CHANGES │
 │▌ �     � �  config           nvim                                                           2 1 1│
@@ -18,7 +18,6 @@ dotsync  ›  pull                                         5 added · 4 modified
 │             config           lazygit                                                        ·       │
 │        �    config           gh                                                             ·       │
 │            config           karabiner                                                      ·       │
-│             config           direnv                                                         ·       │
 │  row 1 of 27                                                                                        │
 └─────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ detail · d closes ──────────────────────────────────────────────────────────────────────────────────┐
@@ -42,4 +41,4 @@ dotsync  ›  pull                                         5 added · 4 modified
 
 
 
- j/k  move  ·   /  filter  ·   d  detail  ·   q  quit  ·   gt  switch  ·   ?  keys
+ <?> help  <j/k> move  <�> open  <d> detail  <g> go to  </> filter  <q> quit 

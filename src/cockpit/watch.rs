@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use cli_ui::{Chrome, Focus, Styles, footer_hints, render_chrome, truncate};
+use cli_ui::{Chrome, Focus, Hint, Lead, Styles, footer, render_chrome, truncate};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -243,9 +243,14 @@ pub fn render(
             title: "watch",
             context: None,
             trailing: Some(trailing),
-            tabs: None,
+            views: None,
             notification: None,
-            hints: footer_hints(&[("ctrl+c", "stop")], palette),
+            hints: footer(
+                &[Hint::fixed("ctrl+c", "stop")],
+                Lead::None,
+                Some(area.width as usize),
+                palette,
+            ),
         },
         palette,
     );
