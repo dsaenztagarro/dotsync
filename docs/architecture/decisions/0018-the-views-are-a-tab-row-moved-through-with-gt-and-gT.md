@@ -1,6 +1,6 @@
 # 0018. The views are a tab row, moved through with `gt` and `gT`
 
-**Status:** Accepted · **Scope:** the cockpit's frame and key grammar (`src/cockpit/app.rs`, `src/cockpit/view.rs`), the shared widget crate's screen frame · **Decision:** the cockpit names its views in a row of their own under the header, drawn by the shared widget, with the selected view marked by shape and by colour; `gt` and `gT` move between views, and no other key does.
+**Status:** Accepted; its view names, its selection mark and its footer amended by [ADR 0019](0019-the-views-are-three-and-the-footer-is-ribbons.md) · **Scope:** the cockpit's frame and key grammar (`src/cockpit/app.rs`, `src/cockpit/view.rs`), the shared widget crate's screen frame · **Decision:** the cockpit names its views in a row of their own under the header, drawn by the shared widget, with the selected view marked by shape and by colour; `gt` and `gT` move between views, and no other key does.
 
 This records where the views are named and which keys move between them.
 Both were settled before, in the panel's title and on `tab` and the number keys, and both of those answers used something the shared design system had given another meaning.

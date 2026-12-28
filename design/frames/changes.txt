@@ -1,24 +1,24 @@
-dotsync  ›  diff                  2 added · 5 modified · 4 removed · � 1 invalid
-▌ changes 11   mappings 27   config
+dotsync  ›  push                  2 added · 5 modified · 4 removed · � 1 invalid
+ differences 11  mappings 27  config 
 ┌ 11 changes ──────────────────────────────────────────────────────────────────┐
-│  [ ]   $MIRROR/bin/old-backup                                               │
-│  [ ]   $MIRROR/config/nvim/lua/plugins/telescope.lua                        │
-│  [ ]   $MIRROR/config/nvim/init.lua                                         │
-│  [ ]   $MIRROR/config/postgresql/pg.conf                                    │
-│▌ [ ]   $MIRROR/config/tmux/tmux.conf                                        │
-│  [ ]   $MIRROR/data/fonts/Inter.ttf                                         │
-│  [ ]   $MIRROR/home/.zshrc                                                  │
-│  [ ]   $MIRROR/bin/git-wip                                                  │
-│  [ ]   $MIRROR/bin/tm                                                       │
-│  [ ]   $MIRROR/config/nvim/lua/plugins/lsp.lua                              │
-│  [ ]   $MIRROR/config/nvim/lua/plugins/oil.lua                              │
+│  [�]   $MIRROR/bin/old-backup                                               │
+│  [�]   $MIRROR/config/nvim/lua/plugins/telescope.lua                        │
+│  [�]   $MIRROR/config/nvim/init.lua                                         │
+│  [�]   $MIRROR/config/postgresql/pg.conf                                    │
+│▌ [�]   $MIRROR/config/tmux/tmux.conf                                        │
+│  [�]   $MIRROR/data/fonts/Inter.ttf                                         │
+│  [�]   $MIRROR/home/.zshrc                                                  │
+│  [�]   $MIRROR/bin/git-wip                                                  │
+│  [�]   $MIRROR/bin/tm                                                       │
+│  [�]   $MIRROR/config/nvim/lua/plugins/lsp.lua                              │
+│  [�]   $MIRROR/config/nvim/lua/plugins/oil.lua                              │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ detail · d closes ───────────────────────────────────────────────────────────┐
 │path     $MIRROR/config/tmux/tmux.conf                                        │
 │kind      modified                                                           │
 │mapping  � config  tmux                                                       │
 │                                                                              │
-│diff     @@ -3,7 +3,8 @@ # prefix                                             │
+│diff     @@ -3,7 +3,8 @@                                                      │
 │          set -g prefix C-a                                                   │
 │          unbind C-b                                                          │
 │         -set -g base-index 0                                                 │
@@ -27,5 +27,4 @@ dotsync  ›  diff                  2 added · 5 modified · 4 removed · � 1 
 │          set -g mouse on                                                     │
 │         +3 hunks · enter                                                     │
 └──────────────────────────────────────────────────────────────────────────────┘
-
- j/k  move  ·   space  tick  ·   a  apply  ·   /  filter  ·   gt  switch  ·   ?  keys
+ <?> help  <�> open  <�> tick  <a> apply  <g> go to  </> filter 

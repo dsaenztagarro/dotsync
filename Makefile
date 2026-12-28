@@ -77,8 +77,8 @@ design:
 	UPDATE_TOKENS=1 cargo test --quiet --test tokens
 	@if "$(DS)/bin/shots" "$(DS)/pages" "$(DS)/tmp/shots" >/dev/null 2>&1; then \
 	   set -e; mkdir -p design/frames; \
-	   cp "$(DS)/tmp/shots/diff.dc/09-long-diff.txt" design/frames/changes.txt; \
-	   cp "$(DS)/tmp/shots/drift.dc/01-rows.txt" design/frames/drift.txt; \
+	   cp "$(DS)/tmp/shots/differences.dc/31-file-long-diff-in-the-detail.txt" design/frames/changes.txt; \
+	   cp "$(DS)/tmp/shots/differences.dc/01-status.txt" design/frames/drift.txt; \
 	   cp "$(DS)/tmp/shots/mappings.dc/01-list.txt" design/frames/mappings.txt; \
 	   cp "$(DS)/tmp/shots/config.dc/01-sections.txt" design/frames/config.txt; \
 	   echo "frames:   four page grids vendored into design/frames"; \

@@ -1,35 +1,34 @@
-dotsync  ›  pull  ›  ~/Code/dotfiles/dotsync/dotsync.mbp.toml               5 added · 4 modified · 3 removed · � 1 invalid
-  changes 12   mappings 27 ▌ config
-┌ 23 settings ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│  OPTIONS                                                                                                               │
-│▌ command          pull                                                                                                 │
-│  direction        PULL                                                                                                 │
-│  config           ~/Code/dotfiles/dotsync/dotsync.mbp.toml                                                             │
-│  pointer          ~/.config/dotsync/dotsync.toml                                                                       │
-│  includes         ~/Code/dotfiles/dotsync/base.toml                                                                    │
-│  apply            no — nothing is written until you confirm                                                            │
-│  force hooks      no                                                                                                   │
-│  create dest      no                                                                                                   │
-│  backups          ~/.local/state/dotsync/backups                                                                       │
-│                                                                                                                        │
-│  ENVIRONMENT                                                                                                           │
-│  HOME             /Users/you                                                                                           │
-│  MIRROR           /Users/you/Code/dotfiles                                                                             │
-│  XDG_CONFIG_HOME  /Users/you/.config                                                                                   │
-│  XDG_DATA_HOME    /Users/you/.local/share                                                                              │
-│  XDG_CACHE_HOME   /Users/you/.cache                                                                                    │
-│  HOMEBREW_PREFIX  /opt/homebrew                                                                                        │
-│  PG_VER           postgresql@16                                                                                        │
-│  TMUX_TMPDIR      unset — resolves to nothing                                                                          │
-│                                                                                                                        │
-│  HOOKS TO RUN                                                                                                          │
-│  nvim             nvim --headless "+Lazy! restore" +qa                                                                 │
-│                   luac -p ~/.config/nvim/lua/plugins/lsp.lua ~/.config/nvim/lua/plugins/oil.lua ~/.config/nvim/init.lua│
-│  tmux             tmux -S /default source-file ~/.config/tmux/tmux.conf                                                │
-│  bin              chmod +x ~/.local/bin/git-wip ~/.local/bin/tm                                                        │
-│                                                                                                                        │
-│  NOTICES                                                                                                               │
-│  overwritten      ~/.config/dotsync/dotsync.toml                                                                       │
-│  row 1 of 23                                                                                                           │
-└────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
- j/k  move  ·   /  filter  ·   q  quit  ·   gt  switch  ·   ?  keys
+dotsync  ›  pull  ›  ~/Code/dotfiles/dotsync/dotsync.mbp.toml                5 added · 4 modified · 3 removed · � 1 invalid
+ differences 12  mappings 27  config 
+┌ 21 settings ────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│  OPTIONS                                                                                                                │
+│▌ command           pull                                                                                                 │
+│  direction         PULL                                                                                                 │
+│  config            ~/Code/dotfiles/dotsync/dotsync.mbp.toml                                                             │
+│  pointer           ~/.config/dotsync/dotsync.toml                                                                       │
+│  includes          ~/Code/dotfiles/dotsync/base.toml                                                                    │
+│  force hooks       no                                                                                                   │
+│  glyphs            nerd                                                                                                 │
+│  colour            truecolor                                                                                            │
+│  backups           ~/.local/share/dotsync/backups                                                                       │
+│                                                                                                                         │
+│  ENVIRONMENT                                                                                                            │
+│  $HOME             /Users/you                                                                                           │
+│  $HOMEBREW_PREFIX  /opt/homebrew                                                                                        │
+│  $MIRROR           /Users/you/Code/dotfiles  · from [vars]                                                              │
+│  $PG_VER           postgresql@16                                                                                        │
+│  $XDG_CACHE_HOME   /Users/you/.cache  · default                                                                         │
+│  $XDG_CONFIG_HOME  /Users/you/.config  · default                                                                        │
+│  $XDG_DATA_HOME    /Users/you/.local/share  · default                                                                   │
+│                                                                                                                         │
+│  MIRROR                                                                                                                 │
+│  ~/Code/dotfiles   main · level with origin/main                                                                        │
+│                                                                                                                         │
+│  HOOKS TO RUN                                                                                                           │
+│                    nvim --headless "+Lazy! restore" +qa                                                                 │
+│                    luac -p ~/.config/nvim/lua/plugins/lsp.lua ~/.config/nvim/lua/plugins/oil.lua ~/.config/nvim/init.lua│
+│                    tmux -S /tmp/default source-file ~/.config/tmux/tmux.conf                                            │
+│                    chmod +x ~/.local/bin/git-wip ~/.local/bin/tm                                                        │
+│                                                                                                                         │
+└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ <?> help  <j/k> move  <g> go to  </> filter  <q> quit 

@@ -44,4 +44,5 @@ ADRs record **decisions and their rationale.** They do not replace **how-to guid
 | [0014](0014-the-release-binary-is-built-and-gated-on-an-apple-silicon-mac.md) | The release binary is built and gated on an Apple Silicon Mac | Accepted |
 | [0015](0015-a-run-applies-its-rows-and-nothing-else-writes.md) | A run applies its rows, and nothing else writes | Accepted |
 | [0016](0016-no-command-is-status-and-the-surface-names-nothing-twice.md) | No command is `status`, and the surface names nothing twice | Accepted |
-| [0018](0018-the-views-are-a-tab-row-moved-through-with-gt-and-gT.md) | The views are a tab row, moved through with `gt` and `gT` | Accepted |
+| [0018](0018-the-views-are-a-tab-row-moved-through-with-gt-and-gT.md) | The views are a tab row, moved through with `gt` and `gT` | Accepted; its names, marks and footer amended by 0019 |
+| [0019](0019-the-views-are-three-and-the-footer-is-ribbons.md) | The views are three, and the footer is a row of ribbons | Accepted |
