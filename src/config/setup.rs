@@ -17,7 +17,7 @@ const STARTER: &str = r#"# dotsync configuration
 XDG_CONFIG_HOME_MIRROR = "~/Code/dotfiles/xdg_config"
 
 # Two-way mappings: "dotsync push" copies local -> remote, "dotsync pull"
-# copies remote -> local, and "dotsync status" shows where the two disagree.
+# copies remote -> local, and "dotsync" shows where the two disagree.
 [[sync.mappings]]
 local  = "$XDG_CONFIG_HOME/nvim"
 remote = "$XDG_CONFIG_HOME_MIRROR/nvim"

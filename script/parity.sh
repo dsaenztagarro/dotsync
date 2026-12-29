@@ -192,7 +192,6 @@ overwrites_nothing symlink setup_symlink pull --apply --yes
 overwrites_nothing glob setup_glob pull --apply --yes
 scenario force-preview setup_force pull -v
 scenario sync-status setup_sync status
-scenario sync-diff setup_sync diff --legend --show-env --show-options
 scenario sync-push-preview setup_sync push -v
 scenario sync-pull-preview setup_sync pull
 scenario sync-push-apply setup_sync push --apply --yes

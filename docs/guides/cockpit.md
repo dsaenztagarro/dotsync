@@ -1,6 +1,6 @@
 # Using the cockpit
 
-On an interactive terminal, `status`, `diff`, and a `push` or `pull` preview open a full-screen cockpit instead of printing lines.
+On an interactive terminal, `dotsync` alone, which is `dotsync status`, and a `push` or `pull` preview open a full-screen cockpit instead of printing lines.
 It lists what differs, shows the content diff of the row under the cursor, and applies any row alone, in either direction.
 When it does not open, and how to stop it opening, is in [the command line guide](command-line.md#scripts-and-unattended-runs).
 
@@ -31,8 +31,8 @@ dotsync  >  status                                   1 push . 2 pull . 1 conflic
 The header names the command and counts the changes, or how many files lean each way.
 The main panel's title names the views; the current one is in capitals.
 
-- `status` opens on **Drift**: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
-- `diff`, `push` and `pull` open on **Changes**: every addition, modification and removal of that run, and on a pull the orphans an `only` filter left behind.
+- `dotsync`, or `dotsync status`, opens on **Drift**: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
+- `push` and `pull` open on **Changes**: every addition, modification and removal of that run, and on a pull the orphans an `only` filter left behind.
 - **Mappings** shows each mapping by scope: the root both sides live under is a column (`config` is `$XDG_CONFIG_HOME` and `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the same path again.
 - **Config** shows the resolved options, each variable with its value and where that came from, the mirror's git repositories, and the hooks a run would fire.
 

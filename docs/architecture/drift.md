@@ -41,7 +41,7 @@ The lean comes from a third value neither side holds: **the content both sides l
 
 **The read runs in two stages.** `drift::read` walks the sides and classifies every row the record can, listing the rows that wait on the history in `Drift::unsettled` with the reason *reading the mirror's history*; `drift::settle` answers them through `History` and sorts again. The verbs do both before printing; the cockpit draws the first and lands the second when it arrives.
 
-**The same read has two faces.** At a terminal `dotsync status` opens on it; `dotsync drift` prints one field-ordered line a file and one a repository, or one JSON object, and exits 0 when the two sides agree, 3 when every difference leans, and 4 when one needs a person.
+**The same read has two faces.** At a terminal `dotsync` opens on it; `dotsync drift` prints one field-ordered line a file and one a repository, or one JSON object, and exits 0 when the two sides agree, 3 when every difference leans, and 4 when one needs a person.
 
 ## Failure modes
 

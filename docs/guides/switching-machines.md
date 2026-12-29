@@ -1,7 +1,7 @@
 # Switching machines
 
 After working on another machine, a push or a pull preview shows what differs but not which side is ahead.
-`dotsync status` (or `dotsync drift` in a script) answers that file by file.
+`dotsync` (or `dotsync drift` in a script) answers that file by file.
 
 ## 1. Update the mirror first
 
