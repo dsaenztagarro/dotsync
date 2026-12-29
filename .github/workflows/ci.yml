@@ -17,8 +17,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      # cli-ui is a private repository; its read-only deploy key lets cargo
-      # fetch it over SSH.
+      # CLI_UI_DEPLOY_KEY is the read-only deploy key that lets cargo fetch the
+      # private cli-ui over SSH; granting, rotating and naming it: https://github.com/dsaenztagarro/cli-ui#depending-on-it-from-another-repository
       - uses: webfactory/ssh-agent@v0.9.1
         with:
           ssh-private-key: ${{ secrets.CLI_UI_DEPLOY_KEY }}

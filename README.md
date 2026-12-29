@@ -35,7 +35,7 @@ mkdir -p "$dir" && tar -C "$dir" -xzf /tmp/dotsync-aarch64-apple-darwin.tar.gz
 ```
 
 On any other platform, or to build a branch, install from a clone.
-Building needs a Rust toolchain and SSH access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) crate.
+Building needs a Rust toolchain and read access to the private [`cli-ui`](https://github.com/dsaenztagarro/cli-ui) crate, which [its README](https://github.com/dsaenztagarro/cli-ui#depending-on-it-from-another-repository) describes.
 
 ```sh
 git clone https://github.com/dsaenztagarro/dotsync.git
