@@ -1685,7 +1685,8 @@ pub fn render_blocking_error(frame: &mut Frame, error: &ConfigError, palette: &P
 mod tests {
     use super::*;
     use crate::cockpit::app::tests::{World, press, settle};
-    use crate::ui::{Depth, Glyph, GlyphSet};
+    use crate::ui::{Depth, Glyph, tokens};
+    use cli_ui::GlyphForm;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use toml::Table;
@@ -1723,7 +1724,7 @@ mod tests {
     /// the accent's fill begins and ends: the view that is shown.
     fn tab_row(app: &mut App, width: u16) -> String {
         settle(app);
-        let palette = Palette::new(Depth::Exact, GlyphSet::Ascii, &Table::new());
+        let palette = Palette::new(Depth::Exact, GlyphForm::Ascii, &Table::new());
         let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
         terminal.draw(|frame| render(frame, app, &palette)).unwrap();
         let buffer = terminal.backend().buffer().clone();
@@ -2511,7 +2512,7 @@ mod tests {
     #[test]
     fn a_change_is_painted_in_its_kinds_decision_and_the_selection_fills_its_row() {
         let (_world, mut app) = pending_push();
-        let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
+        let palette = Palette::new(Depth::Indexed, GlyphForm::Ascii, &Table::new());
         let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
         terminal
             .draw(|frame| render(frame, &mut app, &palette))
@@ -2571,7 +2572,7 @@ mod tests {
     #[test]
     fn a_list_behind_an_overlay_keeps_its_marker_and_weight_without_the_fill() {
         let (_world, mut app) = pending_push();
-        let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
+        let palette = Palette::new(Depth::Indexed, GlyphForm::Ascii, &Table::new());
         press(&mut app, "?");
         let mut terminal = Terminal::new(TestBackend::new(100, 40)).unwrap();
         terminal
@@ -2587,7 +2588,7 @@ mod tests {
     #[test]
     fn a_tables_header_is_uppercase_in_the_accent_and_bold() {
         let (_world, mut app) = pending_push();
-        let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
+        let palette = Palette::new(Depth::Indexed, GlyphForm::Ascii, &Table::new());
         press(&mut app, "gt");
         let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
         terminal
@@ -2616,7 +2617,7 @@ mod tests {
     fn the_colour_depth_changes_colour_and_nothing_else() {
         let (_world, mut app) = pending_push();
         let frame_at = |app: &mut App, depth: Depth| {
-            let palette = Palette::new(depth, GlyphSet::Ascii, &Table::new());
+            let palette = Palette::new(depth, GlyphForm::Ascii, &Table::new());
             let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
             terminal.draw(|frame| render(frame, app, &palette)).unwrap();
             terminal.backend().buffer().clone()
@@ -2646,23 +2647,18 @@ mod tests {
     }
 
     #[test]
-    fn the_loading_spinner_turns_with_the_tick_in_the_set_the_person_chose() {
+    fn the_loading_spinner_turns_with_the_tick_in_the_form_chosen() {
         let (_world, mut app) = pending_push();
         app.loading = true;
-        for (set, first, second) in [
-            (GlyphSet::Ascii, "| loading.", "/ loading."),
-            (GlyphSet::Unicode, "⠋ loading…", "⠙ loading…"),
-            (
-                GlyphSet::Nerd,
-                "\u{f0a9e} loading\u{f01d8}",
-                "\u{f0a9f} loading\u{f01d8}",
-            ),
-        ] {
-            let palette = Palette::new(Depth::Plain, set, &Table::new());
-            for (tick, frame) in [(0, first), (1, second)] {
+        for form in GlyphForm::ALL {
+            let palette = Palette::new(Depth::Plain, form, &Table::new());
+            let ellipsis = tokens::GLYPH_PUNCT_ELLIPSIS.drawn(form);
+            let frames: Vec<char> = tokens::GLYPH_SPINNER.drawn(form).chars().collect();
+            for tick in [0, 1] {
                 app.tick = tick;
                 let text = draw(&mut app, &palette, 100, 20).join("\n");
-                assert!(text.contains(frame), "{text}");
+                let frame = format!("{} loading{ellipsis}", frames[tick]);
+                assert!(text.contains(&frame), "{text}");
             }
         }
     }
@@ -2729,7 +2725,7 @@ mod tests {
     #[test]
     fn an_outcome_in_the_count_slot_is_the_titles_meta_in_its_own_colour() {
         let (_world, mut app) = pending_push();
-        let palette = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
+        let palette = Palette::new(Depth::Indexed, GlyphForm::Ascii, &Table::new());
         app.fail("mirror: Permission denied");
         let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
         terminal

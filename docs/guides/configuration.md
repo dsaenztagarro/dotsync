@@ -187,8 +187,8 @@ dotfiles/xdg_config_home/dotsync/
 
 ```toml
 [ui]
-glyphs = "nerd"   # "ascii" (default), "unicode" or "nerd" (needs a Nerd Font)
-                  # it also draws the ticks, the key caps and the spinner
+glyphs = "unicode"  # "nerd" (default, needs a Nerd Font), "unicode" or "ascii"
+                    # every mark follows it: ribbon ends, ticks, key caps, spinner
 
 [icons]           # override single marks; "" hides one
 force   = "!"     # force enabled

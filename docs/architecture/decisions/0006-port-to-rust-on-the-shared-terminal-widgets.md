@@ -1,6 +1,6 @@
 # 0006. Port dotsync to Rust, on the terminal widgets every client shares
 
-**Status:** Accepted · **Scope:** language, runtime, presentation layer, design binding · **Decision:** dotsync is a Rust binary whose cockpit is drawn with `cli-ui`, the ratatui widgets every terminal client in the family shares, and painted from the token set `dotsync-ds` generates.
+**Status:** Accepted; its glyph default superseded by [0019](0019-every-glyph-is-drawn-in-its-icon-font-form-unless-the-config-declares-another.md) · **Scope:** language, runtime, presentation layer, design binding · **Decision:** dotsync is a Rust binary whose cockpit is drawn with `cli-ui`, the ratatui widgets every terminal client in the family shares, and painted from the token set `dotsync-ds` generates.
 
 This supersedes [ADR 0002](0002-rewrite-in-go-as-a-single-binary.md), which chose Go and named Rust the close runner-up.
 The goals of 0002 stand: one self-contained binary, no runtime prerequisites, a full-screen surface beside a first-class non-interactive CLI.

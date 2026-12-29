@@ -78,4 +78,4 @@ List one with `ls -A` and copy each entry back to where it came from.
 
 **Permission denied.** Check the destination is writable (`ls -la ~/.config`), and map to locations your user owns.
 
-**Icons show as boxes.** You set `[ui] glyphs = "nerd"` or Nerd Font `[icons]` without a Nerd Font in the terminal; install one or go back to the defaults.
+**Icons show as boxes.** The cockpit draws Nerd Fonts icons unless told otherwise, and the terminal's font has none: install a Nerd Font, or declare `[ui] glyphs = "unicode"` or `"ascii"`. Nerd Font `[icons]` need one too.

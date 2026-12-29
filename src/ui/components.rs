@@ -270,14 +270,15 @@ pub fn tick(ticked: bool, palette: &Palette) -> Span<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{Depth, GlyphSet, INVENTORY};
+    use crate::ui::{Depth, INVENTORY};
+    use cli_ui::GlyphForm;
     use ratatui::style::Color;
     use toml::Table;
 
     fn indexed(raw: &str) -> Palette {
         Palette::new(
             Depth::Indexed,
-            GlyphSet::Ascii,
+            GlyphForm::Ascii,
             &raw.parse::<Table>().unwrap(),
         )
     }
@@ -464,17 +465,17 @@ mod tests {
     }
 
     #[test]
-    fn tick_is_its_check_decision_in_brackets_and_one_width_in_every_glyph_set() {
-        for set in [GlyphSet::Ascii, GlyphSet::Unicode, GlyphSet::Nerd] {
-            let palette = Palette::new(Depth::Plain, set, &Table::new());
+    fn tick_is_its_check_decision_in_brackets_and_one_width_in_every_glyph_form() {
+        for form in GlyphForm::ALL {
+            let palette = Palette::new(Depth::Plain, form, &Table::new());
             let (on, off) = (tick(true, &palette), tick(false, &palette));
             assert_eq!(
                 on.content,
-                format!("[{}]", set.draw(tokens::GLYPH_CHECK_ON))
+                format!("[{}]", tokens::GLYPH_CHECK_ON.drawn(form))
             );
             assert_eq!(
                 off.content,
-                format!("[{}]", set.draw(tokens::GLYPH_CHECK_OFF))
+                format!("[{}]", tokens::GLYPH_CHECK_OFF.drawn(form))
             );
             assert_ne!(on.content, off.content);
             assert_eq!((width(&on.content), width(&off.content)), (3, 3));

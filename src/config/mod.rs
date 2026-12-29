@@ -7,6 +7,7 @@ mod setup;
 
 use std::collections::BTreeMap;
 
+use cli_ui::GlyphForm;
 use toml::{Table, Value};
 
 use crate::error::ConfigError;
@@ -74,6 +75,7 @@ pub struct Config {
     section: &'static str,
     provenance: Provenance,
     env: Env,
+    glyphs: Option<GlyphForm>,
 }
 
 /// `$DOTSYNC_CONFIG`, or the default path.
@@ -106,12 +108,14 @@ impl Config {
         let (raw, provenance) = resolve::resolve(&absolute, env)?;
         let chain = provenance.files();
         let vars = read_vars(&raw).map_err(|error| error.through(&chain))?;
+        let glyphs = read_glyphs(&raw).map_err(|error| error.through(&chain))?;
         let config = Config {
             raw,
             direction,
             section,
             provenance,
             env: env.clone().with_vars(vars),
+            glyphs,
         };
         config.validate().map_err(|error| error.through(&chain))?;
         Ok(config)
@@ -128,6 +132,10 @@ impl Config {
     }
     pub fn effective_path(&self) -> &str {
         self.provenance.effective_path()
+    }
+    /// The glyph form `[ui] glyphs` declares; none when it is absent.
+    pub fn glyphs(&self) -> Option<GlyphForm> {
+        self.glyphs
     }
     /// The environment the mappings resolve against, `[vars]` included.
     pub fn env(&self) -> &Env {
@@ -388,6 +396,18 @@ fn read_vars(raw: &Table) -> Result<BTreeMap<String, String>, ConfigError> {
     Ok(vars)
 }
 
+fn read_glyphs(raw: &Table) -> Result<Option<GlyphForm>, ConfigError> {
+    let Some(value) = raw.get("ui").and_then(|ui| ui.get("glyphs")) else {
+        return Ok(None);
+    };
+    let word = value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_string);
+    word.parse()
+        .map(Some)
+        .map_err(|error| ConfigError::key(format!("Configuration error in [ui] glyphs: {error}")))
+}
+
 fn unknown_keys(entry: &Table, known: &[&str], context: &str) -> Result<(), ConfigError> {
     let unknown: Vec<&str> = entry
         .keys()
@@ -472,6 +492,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::error::ConfigErrorKind;
+    use cli_ui::GlyphForm;
     use std::fs;
 
     struct Files {
@@ -808,6 +829,36 @@ mod tests {
                 .message("[[sync.xdg_confg]]\npath = \"x\"\n")
                 .contains("Unknown [sync] key 'xdg_confg'")
         );
+    }
+
+    #[test]
+    fn ui_glyphs_declares_one_of_the_three_forms_and_absent_declares_none() {
+        let files = Files::new();
+        let mapping = "[[sync.mappings]]\nlocal = \"a\"\nremote = \"b\"\n";
+        assert_eq!(files.load(mapping, Direction::Push).unwrap().glyphs(), None);
+        for form in GlyphForm::ALL {
+            let toml = format!("[ui]\nglyphs = \"{form}\"\n{mapping}");
+            assert_eq!(
+                files.load(&toml, Direction::Push).unwrap().glyphs(),
+                Some(form)
+            );
+        }
+    }
+
+    #[test]
+    fn a_ui_glyphs_word_that_is_none_of_the_three_is_refused_naming_the_three() {
+        let files = Files::new();
+        let message = files.message(
+            "[ui]\nglyphs = \"fancy\"\n[[sync.mappings]]\nlocal = \"a\"\nremote = \"b\"\n",
+        );
+        let refusal = "fancy".parse::<GlyphForm>().unwrap_err().to_string();
+        assert_eq!(
+            message,
+            format!("Config Error: Configuration error in [ui] glyphs: {refusal}")
+        );
+        for form in GlyphForm::ALL {
+            assert!(message.contains(form.word()), "{message}");
+        }
     }
 
     #[test]
