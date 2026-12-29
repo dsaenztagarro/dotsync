@@ -40,7 +40,7 @@ The pattern both rows follow is the shared design system's: its ViewTabs and Foo
 - **The tab row shortens, it never leaves.** Too wide, it loses every count, then draws each idle view as its initial; the selected name is never cut. Its height is paid once, by the body, so the heights under which the detail panel and the caveats give way are the body's.
 - **`g t` and `g T`.** `g` waits for the key it prefixes: `t` the next view and `T` the previous one, each wrapping; `g` the first row, or the top of the full view, which `t` and `T` leave. Any other key after `g` does nothing and is dropped with it. `tab`, `shift+tab` and the number keys move nothing between views.
 - **The footer is ribbons, one per hint.** `? help` comes first and never leaves; a row too narrow drops whole hints by rank, `q` first, and shortens none. `g go to` is one hint on every view.
-- **A pending `g` leads the footer** as the selected ribbon, followed by what completes it and `esc` to cancel. At the floor its word gives way before the next view does.
+- **A pending `g` leads the footer** as the selected ribbon, followed by what completes it and `esc` to cancel. As the row narrows the completions leave whole, the first row's jump first, then the previous view, then the next view; the word `go to` leaves only once none is left, and `esc` never leaves.
 - **The panel's title is its count and its filter.** It names no view.
 - **The header drops whole steps** when its trail is too long, never letters.
 

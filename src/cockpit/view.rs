@@ -185,20 +185,18 @@ fn view_row(app: &App, cols: usize, palette: &Palette) -> Line<'static> {
 
 /// The footer: the keys that act now. While a `g` waits for its second key it
 /// leads as the selected ribbon with what the prefix does, and the keys that
-/// complete it follow. The word gives way before `t`, the first of them, does.
+/// complete it follow. They leave whole, lowest rank first, before the word
+/// does; the way out never leaves.
 fn footer_row(app: &App, cols: usize, palette: &Palette) -> Line<'static> {
-    let hints = app.hints();
-    if !app.going_to() {
-        return footer(&hints, Lead::None, Some(cols), palette);
-    }
-    let pending = |label| Lead::Pending { key: "g", label };
-    let least = [hints[0], hints[hints.len() - 1]];
-    let label = if footer(&least, pending("go to"), None, palette).width() <= cols {
-        "go to"
+    let lead = if app.going_to() {
+        Lead::Pending {
+            key: "g",
+            label: "go to",
+        }
     } else {
-        ""
+        Lead::None
     };
-    footer(&hints, pending(label), Some(cols), palette)
+    footer(&app.hints(), lead, Some(cols), palette)
 }
 
 /// The columns the shown list needs to draw every row whole, borders and
@@ -1938,18 +1936,19 @@ mod tests {
     }
 
     #[test]
-    fn at_the_floor_a_pending_g_gives_up_its_word_before_the_next_view_and_never_the_way_out() {
+    fn a_narrow_pending_g_drops_its_completions_before_its_word_and_never_the_way_out() {
         let (_world, mut app) = pending_push();
         press(&mut app, "g");
+        assert_eq!(
+            footer_at(&mut app, 80),
+            "[ <g> go to ][ <t> next view ][ <T> previous view ][ <esc> cancel ]"
+        );
         assert_eq!(
             footer_at(&mut app, 60),
             "[ <g> go to ][ <t> next view ][ <esc> cancel ]"
         );
-        assert_eq!(
-            footer_at(&mut app, 40),
-            "[ <g> ][ <t> next view ][ <esc> cancel ]"
-        );
-        assert_eq!(footer_at(&mut app, 30), "[ <g> ][ <esc> cancel ]");
+        assert_eq!(footer_at(&mut app, 40), "[ <g> go to ][ <esc> cancel ]");
+        assert_eq!(footer_at(&mut app, 26), "[ <g> ][ <esc> cancel ]");
     }
 
     #[test]

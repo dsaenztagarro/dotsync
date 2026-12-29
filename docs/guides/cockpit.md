@@ -31,7 +31,7 @@ dotsync  >  status                                   1 push . 2 pull . 1 conflic
 
 The header names the command and counts the changes, or how many files lean each way.
 The row under it names the views, each with how many rows it holds; the current one is filled, or bold where there is no colour.
-`g t` moves to the next view and `g T` to the previous one, wrapping at either end. After `g` the footer shows the keys that complete it; `esc` cancels.
+`g t` moves to the next view and `g T` to the previous one, wrapping at either end. After `g` the footer shows the keys that complete it; `esc` cancels. On a narrow terminal the completions leave before the word `go to` does, and `esc` stays.
 On a narrow terminal the row drops its counts, then shortens the other views to their initials, and the footer drops whole hints; `?` always stays and lists every key.
 
 - **Differences** on `dotsync`, or `dotsync status`: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
