@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use crate::error::{ConfigError, ConfigErrorKind};
+use crate::error::SetupError;
 use crate::fsutil::exists;
 use crate::paths::{self, Env};
 
@@ -51,39 +51,33 @@ fn pointer(source: &str) -> String {
     )
 }
 
-pub fn write_default(path: &str, env: &Env) -> Result<String, ConfigError> {
+pub fn write_default(path: &str, env: &Env) -> Result<String, SetupError> {
     write(path, STARTER, env)
 }
 
 /// The source is written absolute: a run started by a scheduler inherits no
 /// shell profile, so a `$VAR` in a pointer would resolve somewhere else.
-pub fn write_source_pointer(path: &str, source: &str, env: &Env) -> Result<String, ConfigError> {
+pub fn write_source_pointer(path: &str, source: &str, env: &Env) -> Result<String, SetupError> {
     let absolute = paths::expand_path(&paths::expand_env_vars(source, env), env);
     if !exists(&absolute) {
-        return Err(ConfigError::path(format!(
-            "Source file not found: {absolute}"
-        )));
+        return Err(SetupError::SourceMissing(absolute));
     }
     write(path, &pointer(&absolute), env)
 }
 
-fn write(path: &str, content: &str, env: &Env) -> Result<String, ConfigError> {
+fn write(path: &str, content: &str, env: &Env) -> Result<String, SetupError> {
     let absolute = paths::expand_path(path, env);
-    let refuse = |message: String| ConfigError::new(ConfigErrorKind::Setup, message);
     if exists(&absolute) {
-        return Err(refuse(format!(
-            "Config Error: {absolute} already exists.\n\nRemove it first, or pass -c to write elsewhere."
-        )));
+        return Err(SetupError::Exists(absolute));
     }
-    fs::create_dir_all(paths::dir_name(&absolute)).map_err(|error| {
-        refuse(format!(
-            "Config Error: could not create config directory: {error}"
-        ))
+    let directory = paths::dir_name(&absolute);
+    fs::create_dir_all(&directory).map_err(|error| SetupError::Directory {
+        path: directory.clone(),
+        cause: error.to_string(),
     })?;
-    fs::write(&absolute, content).map_err(|error| {
-        refuse(format!(
-            "Config Error: could not write config file: {error}"
-        ))
+    fs::write(&absolute, content).map_err(|error| SetupError::Write {
+        path: absolute.clone(),
+        cause: error.to_string(),
     })?;
     Ok(absolute)
 }

@@ -1616,11 +1616,7 @@ pub fn blocking(error: &ConfigError) -> Blocking {
         .map(|line| line.trim_start_matches("Config Error: ").to_string())
         .collect();
     if missing {
-        let looked = detail
-            .first()
-            .and_then(|line| line.split_once(": "))
-            .map(|(_, path)| path.to_string())
-            .unwrap_or_default();
+        let looked = error.file.as_deref().unwrap_or_default();
         detail = vec![
             format!("looked at {looked}"),
             "run `dotsync setup` to write a starter there".to_string(),
@@ -2221,10 +2217,7 @@ mod tests {
 
     #[test]
     fn a_missing_configuration_is_a_setup_screen_that_says_nothing_was_changed() {
-        let error = ConfigError::new(
-            ConfigErrorKind::Missing,
-            "Config file not found: /home/u/.config/dotsync.toml\n\nTo create a default configuration file, run:\n  dotsync setup",
-        );
+        let error = ConfigError::missing("/home/u/.config/dotsync.toml");
         let mut terminal = Terminal::new(TestBackend::new(90, 20)).unwrap();
         terminal
             .draw(|frame| render_blocking_error(frame, &error, &Palette::plain()))

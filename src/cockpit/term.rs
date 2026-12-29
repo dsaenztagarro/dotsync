@@ -218,10 +218,10 @@ fn apply(session: &Session, app: &mut App, requests: &[Request]) {
             };
             by_direction.push(format!("{} {verb}", report.changed()));
         }
-        for (path, error) in &report.failures {
+        for (row, error) in &report.failures {
             let (cause, advice) = error.report();
             applied.failures.push(Failure {
-                path: paths::tilde(path, env),
+                path: paths::tilde(&row.change.display, env),
                 cause,
                 advice,
             });

@@ -101,7 +101,7 @@ impl Config {
     ) -> Result<Config, ConfigError> {
         let absolute = paths::expand_path(path, env);
         if !exists(&absolute) {
-            return Err(resolve::missing(&absolute));
+            return Err(ConfigError::missing(&absolute));
         }
         let (raw, provenance) = resolve::resolve(&absolute, env)?;
         let chain = provenance.files();
@@ -522,12 +522,11 @@ mod tests {
         let error =
             Config::load("/nowhere/dotsync.toml", Direction::Push, &files.env()).unwrap_err();
         assert_eq!(error.kind, ConfigErrorKind::Missing);
-        assert!(
-            error
-                .message
-                .starts_with("Config file not found: /nowhere/dotsync.toml")
+        assert_eq!(error.file.as_deref(), Some("/nowhere/dotsync.toml"));
+        assert_eq!(
+            error.to_string(),
+            "Config file not found: /nowhere/dotsync.toml\n\nTo create a default configuration file, run:\n  dotsync setup"
         );
-        assert!(error.message.ends_with("  dotsync setup"));
     }
 
     #[test]
@@ -880,7 +879,7 @@ mod tests {
         assert_eq!(written, path);
         assert!(Config::load(&path, Direction::Push, &files.env()).is_ok());
         let again = write_default(&path, &files.env()).unwrap_err();
-        assert!(again.message.contains("already exists"));
+        assert_eq!(again, crate::error::SetupError::Exists(path));
     }
 
     #[test]
@@ -894,11 +893,12 @@ mod tests {
                 .unwrap()
                 .contains(&format!("source = \"{real}\""))
         );
-        assert!(
-            write_source_pointer(&format!("{path}2"), "$ROOT/none.toml", &files.env())
-                .unwrap_err()
-                .message
-                .contains("Source file not found")
+        assert_eq!(
+            write_source_pointer(&format!("{path}2"), "$ROOT/none.toml", &files.env()),
+            Err(crate::error::SetupError::SourceMissing(format!(
+                "{}/none.toml",
+                files.root
+            )))
         );
     }
 }

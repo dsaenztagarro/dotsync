@@ -8,6 +8,7 @@ How to do one thing with dotsync, one task per file.
 | [Command line](command-line.md) | look up a command or flag, narrow a run, script dotsync, or watch |
 | [Using the cockpit](cockpit.md) | read and apply changes in the full-screen view |
 | [Switching machines](switching-machines.md) | find which side is ahead after working elsewhere |
+| [Driving dotsync from an agent](agents.md) | read and apply from a program: the commands, the JSON documents, the exit codes |
 | [Safety, recovery and troubleshooting](troubleshooting.md) | fix an invalid mapping, restore a backup, or solve a problem |
 | [Releasing](releasing.md) | cut a version, tag it, and publish the Apple Silicon binary (maintainers) |
 

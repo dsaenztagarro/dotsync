@@ -84,9 +84,8 @@ An existing configuration from the Ruby or Go version is read as it is, with thr
 
 | Command | |
 | --- | --- |
-| none, or `status` | where machine and mirror disagree; the cockpit on a terminal |
-| `pull`, `push` | sync one way; preview unless `--apply` |
-| `drift`, `mappings` | the cockpit's reads as plain lines or `--json` |
+| none, or `status` | where machine and mirror disagree; the cockpit on a terminal, one line a file in a pipe, everything the cockpit shows with `--json` |
+| `pull`, `push` | sync one way; preview unless `--apply`; one document with `--json` |
 | `watch` | sync to the mirror as files change |
 | `setup` | write a starter configuration, or a `--source` pointer |
 | `palette` | the colours this terminal gets |
@@ -97,6 +96,7 @@ An existing configuration from the Ruby or Go version is read as it is, with thr
 - [Command line](docs/guides/command-line.md): every command and flag, narrowing a run, scripts, watch.
 - [Using the cockpit](docs/guides/cockpit.md): views, keys, applying.
 - [Switching machines](docs/guides/switching-machines.md): which side is ahead, and what to do first.
+- [Driving dotsync from an agent](docs/guides/agents.md): the commands, the JSON documents, the exit codes.
 - [Safety, recovery and troubleshooting](docs/guides/troubleshooting.md): invalid mappings, backups, common problems.
 
 ## Development

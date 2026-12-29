@@ -3,7 +3,7 @@
 //! saying what was and was not changed. A pipe gets the plain lines the
 //! earlier versions printed instead, which stay a contract.
 
-use crate::error::{ConfigError, ConfigErrorKind};
+use crate::error::{ConfigError, ConfigErrorKind, SetupError};
 use crate::paths::{self, Env};
 use crate::ui::{Palette, tokens};
 
@@ -27,10 +27,7 @@ impl Outcome {
             .map(|line| line.trim_start_matches("Config Error: "));
         let first = lines.next().unwrap_or_default().to_string();
         if error.kind == ConfigErrorKind::Missing {
-            let looked = first
-                .split_once(": ")
-                .map(|(_, path)| path)
-                .unwrap_or(&first);
+            let looked = error.file.as_deref().unwrap_or_default();
             return Outcome {
                 ok: false,
                 headline: "no configuration found".to_string(),
@@ -104,6 +101,60 @@ impl Outcome {
             headline: "couldn't read the configuration".to_string(),
             facts,
             closing: Some(UNCHANGED.to_string()),
+        }
+    }
+
+    /// Why `setup` wrote nothing, and the way past it.
+    pub fn setup_error(error: &SetupError, env: &Env) -> Outcome {
+        let refused = |headline: &str, facts: Vec<(&'static str, String)>, closing: &str| Outcome {
+            ok: false,
+            headline: headline.to_string(),
+            facts,
+            closing: Some(closing.to_string()),
+        };
+        let unwritable = |headline: &str, label: &'static str, path: &str, cause: &str| {
+            refused(
+                headline,
+                vec![
+                    (label, paths::tilde(path, env)),
+                    ("cause", cause.to_string()),
+                    ("next", "pass `-c` a path you can write".to_string()),
+                ],
+                "nothing was changed",
+            )
+        };
+        match error {
+            SetupError::Exists(file) => refused(
+                "a configuration already exists",
+                vec![
+                    ("file", paths::tilde(file, env)),
+                    (
+                        "next",
+                        "remove it first, or pass `-c` to write elsewhere".to_string(),
+                    ),
+                ],
+                "it was left as it was — nothing was changed",
+            ),
+            SetupError::SourceMissing(source) => refused(
+                "source file not found",
+                vec![
+                    ("source", paths::tilde(source, env)),
+                    (
+                        "next",
+                        "check the path, then run `dotsync setup --source` again".to_string(),
+                    ),
+                ],
+                "no pointer was written — nothing was changed",
+            ),
+            SetupError::Directory { path, cause } => unwritable(
+                "couldn't create the config directory",
+                "directory",
+                path,
+                cause,
+            ),
+            SetupError::Write { path, cause } => {
+                unwritable("couldn't write the config file", "file", path, cause)
+            }
         }
     }
 

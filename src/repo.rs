@@ -29,6 +29,8 @@ pub struct RepoStatus {
     pub dirty: usize,
     /// When the repository last fetched.
     pub fetched: Option<SystemTime>,
+    /// A fetch was asked for and its remote did not answer.
+    pub unreachable: bool,
 }
 
 impl RepoStatus {
@@ -161,6 +163,7 @@ pub fn status(root: &str) -> Option<RepoStatus> {
         behind,
         dirty,
         fetched,
+        unreachable: false,
     })
 }
 

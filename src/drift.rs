@@ -157,7 +157,7 @@ impl Drift {
         self.mappings
             .iter()
             .find(|one| one.invalidity().as_ref() == Some(&missing))
-            .map(|one| format!("{}: {reason} — {fix}", one.original_dest()))
+            .map(|one| format!("{}: {reason} — {fix}", one.dest()))
     }
 
     /// What a person should know before trusting the read.
@@ -185,10 +185,11 @@ fn repos_of(config: &Config, fetch: bool, found: &mut Roots) -> Vec<RepoStatus> 
     roots
         .iter()
         .filter_map(|root| {
-            if fetch {
-                repo::fetch(root);
-            }
-            repo::status(root)
+            let unreachable = fetch && !repo::fetch(root);
+            Some(RepoStatus {
+                unreachable,
+                ..repo::status(root)?
+            })
         })
         .collect()
 }
@@ -203,6 +204,11 @@ pub fn repo_caveats(repos: &[RepoStatus]) -> Vec<String> {
         } else {
             paths::base_name(&repo.root).to_string()
         };
+        if repo.unreachable {
+            caveats.push(format!(
+                "{name}'s remote could not be reached — what it holds there is as of the last fetch"
+            ));
+        }
         if repo.behind > 0 {
             caveats.push(format!(
                 "{name} is {} commit{} behind {} — pull the repository first",
@@ -739,6 +745,7 @@ mod tests {
                 behind: 3,
                 dirty: 2,
                 fetched: None,
+                unreachable: false,
             }],
             ..Drift::default()
         };
