@@ -24,6 +24,24 @@ pub const RULE: Token = Token {
     indexed: 244,
 };
 
+pub const RIBBON: Token = Token {
+    name: "ribbon",
+    rgb: (0x44, 0x44, 0x44),
+    indexed: 238,
+};
+
+pub const RIBBON_KEY: Token = Token {
+    name: "ribbon-key",
+    rgb: (0x87, 0x87, 0xff),
+    indexed: 105,
+};
+
+pub const RIBBON_LABEL: Token = Token {
+    name: "ribbon-label",
+    rgb: (0xbc, 0xbc, 0xbc),
+    indexed: 250,
+};
+
 pub const TEXT_PRIMARY: Token = Token {
     name: "text-primary",
     rgb: (0xda, 0xda, 0xda),
@@ -124,6 +142,9 @@ pub const DECISIONS: &[Token] = &[
     ACCENT,
     ACCENT_DIM,
     RULE,
+    RIBBON,
+    RIBBON_KEY,
+    RIBBON_LABEL,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
     TEXT_INVERSE,
@@ -244,6 +265,22 @@ pub const GLYPH_KEY_SPACE: Glyph = Glyph {
     nerd: "\u{f1050}",
     unicode: "\u{23b5}",
     ascii: "_",
+};
+
+/// U+E0D7, U+2590, or `[`.
+pub const GLYPH_RIBBON_OPEN: Glyph = Glyph {
+    name: "ribbon-open",
+    nerd: "\u{e0d7}",
+    unicode: "\u{2590}",
+    ascii: "[",
+};
+
+/// U+E0B0, U+258C, or `]`.
+pub const GLYPH_RIBBON_CLOSE: Glyph = Glyph {
+    name: "ribbon-close",
+    nerd: "\u{e0b0}",
+    unicode: "\u{258c}",
+    ascii: "]",
 };
 
 /// U+F0132, U+2611, or `x`.
@@ -518,4 +555,16 @@ pub const ICON_NF_MD_RUN: Icon = Icon {
 pub const ICON_NF_MD_COG_OFF_OUTLINE: Icon = Icon {
     name: "nf-md-cog_off_outline",
     nerd: "\u{f13cf}",
+};
+
+/// U+E0B0.
+pub const ICON_NF_PL_LEFT_HARD_DIVIDER: Icon = Icon {
+    name: "nf-pl-left_hard_divider",
+    nerd: "\u{e0b0}",
+};
+
+/// U+E0D7.
+pub const ICON_NF_PLE_LEFT_HARD_DIVIDER_INVERSE: Icon = Icon {
+    name: "nf-ple-left_hard_divider_inverse",
+    nerd: "\u{e0d7}",
 };

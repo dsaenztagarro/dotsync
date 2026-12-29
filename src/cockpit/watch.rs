@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use cli_ui::{Chrome, Focus, Styles, footer_hints, render_chrome, truncate};
+use cli_ui::{Chrome, Focus, Hint, Lead, Styles, footer, render_chrome, truncate};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
@@ -243,8 +243,14 @@ pub fn render(
             title: "watch",
             context: None,
             trailing: Some(trailing),
+            views: None,
             notification: None,
-            hints: footer_hints(&[("ctrl+c", "stop")], palette),
+            hints: footer(
+                &[Hint::fixed("ctrl+c", "stop")],
+                Lead::None,
+                Some(area.width as usize),
+                palette,
+            ),
         },
         palette,
     );
@@ -485,6 +491,17 @@ mod tests {
         assert!(lines[1].contains(" events "), "{}", lines[1]);
         assert!(lines[2].contains("nothing has changed yet"), "{}", lines[2]);
         assert!(lines[11].contains("ctrl+c") && lines[11].contains("stop"));
+    }
+
+    #[test]
+    fn the_watch_footer_is_one_ribbon_naming_the_key_that_stops_it() {
+        let footer = drawn(&Log::default(), 80).pop().unwrap();
+        let open = tokens::GLYPH_RIBBON_OPEN.ascii;
+        let close = tokens::GLYPH_RIBBON_CLOSE.ascii;
+        assert!(footer.trim_start().starts_with(open), "{footer}");
+        assert!(footer.ends_with(close), "{footer}");
+        assert_eq!(footer.matches(open).count(), 1, "{footer}");
+        assert!(footer.contains("ctrl+c") && footer.contains("stop"));
     }
 
     #[test]

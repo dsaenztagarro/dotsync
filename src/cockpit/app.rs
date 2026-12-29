@@ -17,7 +17,9 @@ use super::{MappingView, Request, Snapshot, directed, reversed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
+    /// The Differences view of `status`: files by the way they lean.
     Drift,
+    /// The Differences view of a `push` or a `pull`: what the run would do.
     Changes,
     Mappings,
     Config,
@@ -26,8 +28,7 @@ pub enum Tab {
 impl Tab {
     pub fn word(self) -> &'static str {
         match self {
-            Tab::Drift => "drift",
-            Tab::Changes => "changes",
+            Tab::Drift | Tab::Changes => "differences",
             Tab::Mappings => "mappings",
             Tab::Config => "config",
         }
@@ -174,6 +175,8 @@ pub struct App {
     diffs: HashMap<(String, String), FileDiff>,
     /// The content difference asked for and not yet back.
     asked: Option<(String, String)>,
+    /// The last key was a `g` that waits for the key it prefixes.
+    after_g: bool,
 }
 
 /// A content difference the cursor wants, to be read away from the screen.
@@ -227,6 +230,7 @@ impl App {
             generation: 0,
             diffs: HashMap::new(),
             asked: None,
+            after_g: false,
         }
     }
 
@@ -735,6 +739,7 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) -> Option<Effect> {
+        let after_g = std::mem::take(&mut self.after_g);
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Some(Effect::Quit);
         }
@@ -778,6 +783,27 @@ impl App {
             self.mode = Mode::List;
             return None;
         }
+        // `g` prefixes a key: `g g` the top, `g t` and `g T` the next and the
+        // previous view, wrapping, from the list and out of the full view.
+        // Any other key after it does nothing.
+        if after_g {
+            match (key.code, &self.mode) {
+                (KeyCode::Char('g'), Mode::List) => self.move_cursor(0),
+                (KeyCode::Char('g'), _) => self.scroll_to(0),
+                (KeyCode::Char(step @ ('t' | 'T')), _) => {
+                    self.mode = Mode::List;
+                    let views = self.tabs.len();
+                    let by = if step == 't' { 1 } else { views - 1 };
+                    self.tab = (self.tab + by) % views;
+                }
+                _ => {}
+            }
+            return None;
+        }
+        if key.code == KeyCode::Char('g') {
+            self.after_g = true;
+            return None;
+        }
         if let Mode::Describe { scroll } = self.mode {
             let scroll = scroll as isize;
             match key.code {
@@ -794,7 +820,6 @@ impl App {
                     }
                 }
                 KeyCode::PageUp => self.scroll_to(scroll - 15),
-                KeyCode::Char('g') => self.scroll_to(0),
                 KeyCode::Char('G') => self.scroll_to(isize::MAX),
                 KeyCode::Char('J') => {
                     self.move_cursor(self.cursor() as isize + 1);
@@ -824,15 +849,6 @@ impl App {
             KeyCode::PageUp => self.move_cursor(cursor - 15),
             KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
             KeyCode::Home => self.move_cursor(0),
-            KeyCode::Char('g') => self.move_cursor(0),
-            KeyCode::Tab => self.tab = (self.tab + 1) % self.tabs.len(),
-            KeyCode::BackTab => self.tab = (self.tab + self.tabs.len() - 1) % self.tabs.len(),
-            KeyCode::Char(digit @ '1'..='4') => {
-                let wanted = digit as usize - '1' as usize;
-                if wanted < self.tabs.len() {
-                    self.tab = wanted;
-                }
-            }
             KeyCode::Char('/') => self.search.open(),
             // With a query kept every visible row is a match, so the next
             // match is the next row, wrapping.
@@ -886,66 +902,94 @@ impl App {
         }
     }
 
-    /// The keys the footer names for the view and mode in force, at most six
-    /// and the key list last; motion and the key list never leave.
+    /// The keys the footer names for what is on screen, the key list first.
+    /// The lowest rank leaves a narrow footer first; the key list, and the way
+    /// out of what waits for an answer, never do (ADR 0018).
     pub fn hints(&self) -> Vec<Hint<'static>> {
-        const MOVE: Hint = Hint::fixed("j/k", "move");
-        const KEYS: Hint = Hint::fixed("?", "keys");
-        const QUIT: Hint = Hint::fixed("q", "quit");
+        const fn hint(key: &'static str, label: &'static str, rank: u8) -> Hint<'static> {
+            Hint::ranked(key, label, label, rank)
+        }
+        const HELP: Hint = Hint::fixed("?", "help");
+        const QUIT: Hint = hint("q", "quit", 1);
+        const MOVE: Hint = hint("j/k", "move", 2);
+        const OPEN: Hint = hint("enter", "open", 3);
+        const FILTER: Hint = hint("/", "filter", 4);
+        const TICK: Hint = hint("space", "tick", 6);
+        const GO_TO: Hint = hint("g", "go to", 8);
         if self.loading {
-            return vec![QUIT];
+            return vec![Hint::fixed("q", "quit")];
         }
         if self.failure.is_some() {
-            return vec![Hint::fixed("R", "retry"), QUIT];
+            return vec![Hint::fixed("R", "retry"), Hint::fixed("q", "quit")];
+        }
+        if self.search.active {
+            return vec![Hint::fixed("enter", "keep"), Hint::fixed("esc", "clear")];
+        }
+        let full = matches!(self.mode, Mode::Describe { .. });
+        if self.going_to() {
+            return vec![
+                hint("t", "next view", 3),
+                hint("T", "previous view", 2),
+                hint("g", if full { "top" } else { "first row" }, 1),
+                Hint::fixed("esc", "cancel"),
+            ];
         }
         match (&self.mode, self.current()) {
-            (Mode::Confirm { .. }, _) => vec![Hint::fixed("y", "apply")],
-            (Mode::Keys, _) => vec![Hint::fixed("esc", "close")],
-            (Mode::Done(_), _) => vec![Hint::fixed("esc", "back")],
-            (Mode::Describe { .. }, Tab::Changes | Tab::Drift) => vec![
-                Hint::ranked("space", "tick", "tick", 4),
-                Hint::ranked("J/K", "file", "file", 3),
-                Hint::fixed("j/k", "scroll"),
-                Hint::ranked("esc", "back", "back", 2),
-                KEYS,
+            (Mode::Confirm { .. }, _) => vec![
+                Hint::fixed("y", "apply"),
+                Hint::fixed("any other key", "cancel"),
             ],
-            (Mode::Describe { .. }, _) => vec![
-                Hint::ranked("J/K", "next", "next", 3),
-                Hint::fixed("j/k", "scroll"),
-                Hint::ranked("esc", "back", "back", 2),
-                KEYS,
-            ],
+            (Mode::Keys, _) => vec![Hint::fixed("any key", "close")],
+            (Mode::Done(_), _) => vec![Hint::fixed("any key", "back to the list")],
+            (Mode::Describe { .. }, tab) => {
+                let mut hints = vec![HELP, hint("j/k", "scroll", 2)];
+                if matches!(tab, Tab::Changes | Tab::Drift) {
+                    hints.extend([TICK, hint("J/K", "file", 4)]);
+                } else {
+                    hints.push(hint("J/K", "next", 4));
+                }
+                hints.extend([hint("g", "go to", 3), hint("esc", "back", 7)]);
+                hints
+            }
             (Mode::List, Tab::Changes) => vec![
+                HELP,
                 MOVE,
-                Hint::ranked("space", "tick", "tick", 3),
-                Hint::ranked("a", "apply", "do", 4),
-                Hint::ranked("/", "filter", "find", 2),
-                KEYS,
+                OPEN,
+                TICK,
+                hint("a", "apply", 9),
+                GO_TO,
+                FILTER,
+                QUIT,
             ],
             (Mode::List, Tab::Drift) => vec![
+                HELP,
                 MOVE,
-                Hint::ranked("space", "tick", "tick", 3),
-                Hint::ranked("a", "apply", "do", 5),
-                Hint::ranked("p/l", "send", "send", 4),
-                Hint::ranked("/", "filter", "find", 2),
-                KEYS,
+                OPEN,
+                TICK,
+                hint("a", "apply", 9),
+                hint("p/l", "send", 5),
+                GO_TO,
+                FILTER,
+                QUIT,
             ],
-            (Mode::List, Tab::Mappings) => vec![
-                MOVE,
-                Hint::ranked("/", "filter", "find", 4),
-                Hint::ranked("d", "detail", "info", 3),
-                Hint::ranked("tab", "switch", "view", 2),
-                Hint::ranked("q", "quit", "quit", 1),
-                KEYS,
-            ],
-            (Mode::List, Tab::Config) => vec![
-                MOVE,
-                Hint::ranked("/", "filter", "find", 3),
-                Hint::ranked("tab", "switch", "view", 2),
-                Hint::ranked("q", "quit", "quit", 1),
-                KEYS,
-            ],
+            (Mode::List, Tab::Mappings) => {
+                vec![
+                    HELP,
+                    MOVE,
+                    OPEN,
+                    hint("d", "detail", 5),
+                    GO_TO,
+                    FILTER,
+                    QUIT,
+                ]
+            }
+            (Mode::List, Tab::Config) => vec![HELP, MOVE, GO_TO, FILTER, QUIT],
         }
+    }
+
+    /// Whether a `g` waits for the key it prefixes, which the footer leads with.
+    pub fn going_to(&self) -> bool {
+        self.after_g && !self.loading && self.failure.is_none()
     }
 
     /// The line left in the scrollback when the cockpit closes.
@@ -1075,12 +1119,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn status_opens_on_drift_and_a_run_opens_on_its_changes() {
+    fn every_command_has_the_same_three_views_and_opens_on_its_differences() {
         let world = World::new();
         let (_, status) = world.app("status");
         let (_, push) = world.app("push");
         assert_eq!(status.tabs, [Tab::Drift, Tab::Mappings, Tab::Config]);
         assert_eq!(push.tabs, [Tab::Changes, Tab::Mappings, Tab::Config]);
+        for app in [&status, &push] {
+            let words: Vec<&str> = app.tabs.iter().map(|tab| tab.word()).collect();
+            assert_eq!(words, ["differences", "mappings", "config"]);
+            assert_eq!(app.tab, 0);
+        }
     }
 
     #[test]
@@ -1152,7 +1201,7 @@ pub(crate) mod tests {
         let world = World::new();
         world.write("local/f", "x");
         let (_, mut app) = world.app("push");
-        press(&mut app, "\t\t");
+        press(&mut app, "gtgt");
         assert_eq!(app.current(), Tab::Config);
         let lines = app.config_lines();
         let rests_on_a_setting =
@@ -1253,23 +1302,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn gg_and_capital_g_jump_to_the_ends_and_tab_moves_between_views() {
-        let world = World::new();
-        for name in ["a", "b", "c"] {
-            world.write(&format!("local/{name}"), name);
-        }
-        let (_, mut app) = world.app("push");
-        press(&mut app, "G");
-        assert_eq!(app.cursor(), 2);
-        press(&mut app, "gg");
-        assert_eq!(app.cursor(), 0);
-        press(&mut app, "\t");
-        assert_eq!(app.current(), Tab::Mappings);
-        press(&mut app, "3");
-        assert_eq!(app.current(), Tab::Config);
-    }
-
-    #[test]
     fn enter_describes_the_row_with_its_content_difference_and_esc_returns() {
         let world = World::new();
         world.write("local/f", "one\ntwo\n");
@@ -1349,7 +1381,7 @@ pub(crate) mod tests {
         let world = World::new();
         world.write("local/a", "a");
         let (_, mut app) = world.app("push");
-        press(&mut app, "\t\n ");
+        press(&mut app, "gt\n ");
         assert_eq!(app.current(), Tab::Mappings);
         assert_eq!(app.mode, Mode::Describe { scroll: 0 });
         assert!(app.ticked.is_empty());
@@ -1370,22 +1402,24 @@ pub(crate) mod tests {
         assert_eq!(
             named(&app),
             [
+                ("?", "help"),
+                ("j/k", "scroll"),
                 ("space", "tick"),
                 ("J/K", "file"),
-                ("j/k", "scroll"),
-                ("esc", "back"),
-                ("?", "keys")
+                ("g", "go to"),
+                ("esc", "back")
             ]
         );
-        press(&mut app, "\x1b\t\n");
+        press(&mut app, "\x1bgt\n");
         assert_eq!(app.current(), Tab::Mappings);
         assert_eq!(
             named(&app),
             [
-                ("J/K", "next"),
+                ("?", "help"),
                 ("j/k", "scroll"),
-                ("esc", "back"),
-                ("?", "keys")
+                ("J/K", "next"),
+                ("g", "go to"),
+                ("esc", "back")
             ]
         );
     }
@@ -1468,13 +1502,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_footer_names_only_keys_that_act_in_the_view_and_ends_on_the_key_list() {
+    fn the_footer_names_only_keys_that_act_in_the_view_and_begins_with_the_key_list() {
         let world = World::new();
         let (_, mut app) = world.app("push");
-        assert!(app.hints().len() <= 6);
-        assert_eq!(app.hints().last(), Some(&Hint::fixed("?", "keys")));
-        assert_eq!(app.hints().first().and_then(|hint| hint.rank), None);
-        press(&mut app, "\t");
+        assert_eq!(app.hints().first(), Some(&Hint::fixed("?", "help")));
+        press(&mut app, "gt");
         assert!(!app.hints().iter().any(|hint| hint.label == "apply"));
     }
 

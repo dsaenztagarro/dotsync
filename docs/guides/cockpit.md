@@ -6,7 +6,8 @@ When it does not open, and how to stop it opening, is in [the command line guide
 
 ```
 dotsync  >  status                                   1 push . 2 pull . 1 conflict
-+ 4 files . DRIFT . mappings . config -------------------------------------------+
+[ differences 4 ][ mappings 3 ][ config ]
++ 4 files -----------------------------------------------------------------------+
 | ! the mirror is 2 commits behind origin/main -- pull the repository first      |
 |   [-] conflict $XDG_CONFIG_HOME/zsh/.zshrc                                     |
 |   [-] push     $XDG_CONFIG_HOME/zsh/aliases.zsh                                |
@@ -16,23 +17,25 @@ dotsync  >  status                                   1 push . 2 pull . 1 conflic
 + detail . d closes -------------------------------------------------------------+
 | path     $XDG_CONFIG_HOME/nvim/init.lua                                        |
 | lean     pull -- the mirror is ahead; a pull would carry it to the machine     |
-| why      the mirror changed since the last sync                                |
+| why      changed in the mirror since the last sync                             |
 | mapping  config  nvim                                                          |
 |                                                                                |
 | diff     @@ -1 +1,2 @@                                                         |
 |           set number                                                           |
 |          +set relativenumber                                                   |
 +--------------------------------------------------------------------------------+
-  j/k  move    _  tick    a  apply    p/l  send    /  filter    ?  keys
+[ <?> help ][ <_> tick ][ <a> apply ][ <p/l> send ][ <g> go to ]
 ```
 
 ## 1. Pick a view
 
 The header names the command and counts the changes, or how many files lean each way.
-The main panel's title names the views; the current one is in capitals.
+The row under it names the views, each with how many rows it holds; the current one is filled, or bold where there is no colour.
+`g t` moves to the next view and `g T` to the previous one, wrapping at either end. After `g` the footer shows the keys that complete it; `esc` cancels. On a narrow terminal the completions leave before the word `go to` does, and `esc` stays.
+On a narrow terminal the row drops its counts, then shortens the other views to their initials, and the footer drops whole hints; `?` always stays and lists every key.
 
-- `dotsync`, or `dotsync status`, opens on **Drift**: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
-- `push` and `pull` open on **Changes**: every addition, modification and removal of that run, and on a pull the orphans an `only` filter left behind.
+- **Differences** on `dotsync`, or `dotsync status`: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
+- **Differences** on `push` and `pull`: every addition, modification and removal of that run, and on a pull the orphans an `only` filter left behind.
 - **Mappings** shows each mapping by scope: the root both sides live under is a column (`config` is `$XDG_CONFIG_HOME` and `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the same path again.
 - **Config** shows the resolved options, each variable with its value and where that came from, the mirror's git repositories, and the hooks a run would fire.
 
@@ -40,7 +43,7 @@ The main panel's title names the views; the current one is in capitals.
 
 The detail panel follows the cursor: the path, its kind or lean, the mapping, and for a file the unified diff.
 `d` hides and shows it; `enter` gives it the whole screen, scrollable, and `esc` returns.
-There `space` ticks the file and opens the next one, `J` and `K` step between files, and the title shows whether the file is ticked.
+There `space` ticks the file and opens the next one, `J` and `K` step between files, `g t` and `g T` leave for the next or previous view, and the title shows whether the file is ticked.
 
 ## 3. Apply
 
@@ -48,8 +51,8 @@ There `space` ticks the file and opens the next one, `J` and `K` step between fi
 2. `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row.
 3. The confirmation says how many files go each way and how many are left alone; only `y` proceeds.
 
-- In **Changes**, `r` sends a row against the run's direction: on a push it keeps the mirror's copy instead.
-- In **Drift**, `a` sends each row the way it leans and leaves `conflict` and `differs` rows alone; `p` pushes and `l` pulls the row under the cursor.
+- On `push` and `pull`, `r` sends a row against the run's direction: on a push it keeps the mirror's copy instead.
+- On `status`, `a` sends each row the way it leans and leaves `conflict` and `differs` rows alone; `p` pushes and `l` pulls the row under the cursor.
 
 A pull backs up each file it overwrites first, and a mapping's hooks run for its files that changed.
 When a write or a hook fails, the screen holds every failure with its cause until a key is pressed.
@@ -60,8 +63,9 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 | --- | --- |
 | `j` / `k`, arrows | move |
 | `pgup` / `pgdn` | move a page |
-| `g` / `G`, `home` / `end` | first / last row |
-| `tab` / `shift+tab`, `1`-`4` | next / previous view, or a view by number |
+| `g g` / `G`, `home` / `end` | first / last row |
+| `g` | wait for the second key; `esc` cancels |
+| `g t` / `g T` | next / previous view, wrapping; from the full screen too |
 | `/` | filter; `enter` keeps the query, `esc` clears it |
 | `n` / `N` | with a filter kept, the next / previous match, wrapping |
 | `d` | hide or show the detail panel |
@@ -69,8 +73,8 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 | `J` / `K` | in the full screen, the next / previous row |
 | `space` | tick the row and move to the next, in the list and in the full screen |
 | `a` / `A` | apply the ticked rows (or the cursor's) / every row |
-| `r` | Changes: apply against the run's direction |
-| `p` / `l` | Drift: push / pull the row |
+| `r` | `push` and `pull`: apply against the run's direction |
+| `p` / `l` | `status`: push / pull the row |
 | `R` / `f` | read again / fetch the mirror's remote, then read again |
 | `?` | the keys and the legend of marks |
 | `q`, `ctrl+c` | quit, printing a one-line summary |
