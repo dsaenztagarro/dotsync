@@ -494,6 +494,17 @@ mod tests {
     }
 
     #[test]
+    fn the_watch_footer_is_one_ribbon_naming_the_key_that_stops_it() {
+        let footer = drawn(&Log::default(), 80).pop().unwrap();
+        let open = tokens::GLYPH_RIBBON_OPEN.ascii;
+        let close = tokens::GLYPH_RIBBON_CLOSE.ascii;
+        assert!(footer.trim_start().starts_with(open), "{footer}");
+        assert!(footer.ends_with(close), "{footer}");
+        assert_eq!(footer.matches(open).count(), 1, "{footer}");
+        assert!(footer.contains("ctrl+c") && footer.contains("stop"));
+    }
+
+    #[test]
     fn the_events_are_newest_first_and_a_removal_says_the_mirror_was_kept() {
         let mut log = Log::default();
         log.record("14:04:39", copied("$A/init.lua"));
