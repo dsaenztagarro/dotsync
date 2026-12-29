@@ -31,7 +31,7 @@ dotsync  >  status                                   1 push . 2 pull . 1 conflic
 
 The header names the command and counts the changes, or how many files lean each way.
 The row under it names the views, each with how many rows it holds; the current one is filled, or bold where there is no colour.
-`gt` moves to the next view and `gT` to the previous one, wrapping at either end. After `g` the footer shows the keys that complete it; `esc` cancels.
+`g t` moves to the next view and `g T` to the previous one, wrapping at either end. After `g` the footer shows the keys that complete it; `esc` cancels.
 On a narrow terminal the row drops its counts, then shortens the other views to their initials, and the footer drops whole hints; `?` always stays and lists every key.
 
 - **Differences** on `dotsync`, or `dotsync status`: every file of a two-way mapping the two sides disagree on, with the way it leans and why. The list appears at once; a row that only the mirror's git history can classify says so and takes its lean when the answer arrives. See [switching machines](switching-machines.md).
@@ -43,7 +43,7 @@ On a narrow terminal the row drops its counts, then shortens the other views to 
 
 The detail panel follows the cursor: the path, its kind or lean, the mapping, and for a file the unified diff.
 `d` hides and shows it; `enter` gives it the whole screen, scrollable, and `esc` returns.
-There `space` ticks the file and opens the next one, `J` and `K` step between files, `gt` and `gT` leave for the next or previous view, and the title shows whether the file is ticked.
+There `space` ticks the file and opens the next one, `J` and `K` step between files, `g t` and `g T` leave for the next or previous view, and the title shows whether the file is ticked.
 
 ## 3. Apply
 
@@ -63,9 +63,9 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 | --- | --- |
 | `j` / `k`, arrows | move |
 | `pgup` / `pgdn` | move a page |
-| `gg` / `G`, `home` / `end` | first / last row |
+| `g g` / `G`, `home` / `end` | first / last row |
 | `g` | wait for the second key; `esc` cancels |
-| `gt` / `gT` | next / previous view, wrapping; from the full screen too |
+| `g t` / `g T` | next / previous view, wrapping; from the full screen too |
 | `/` | filter; `enter` keeps the query, `esc` clears it |
 | `n` / `N` | with a filter kept, the next / previous match, wrapping |
 | `d` | hide or show the detail panel |

@@ -1520,9 +1520,9 @@ fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
     lines.extend([
         key("j/k", "move"),
         key("pgup pgdn", "page"),
-        key("gg G", "first, last row"),
+        key("g g, G", "first, last row"),
         key("/", "filter"),
-        key("gt gT", "next, previous view"),
+        key("g t, g T", "next, previous view"),
         key("d", "detail panel"),
         key("enter", "open the row"),
         key("J/K", "next, previous file in the full view"),
@@ -1916,8 +1916,8 @@ mod tests {
             assert!(lines[39].contains("[ <g> go to ]"), "{}", lines[39]);
             press(&mut app, "?");
             let keys = screen(&mut app, 100, 40);
-            assert!(keys.contains("gt gT      next, previous view"), "{keys}");
-            assert!(keys.contains("gg G       first, last row"), "{keys}");
+            assert!(keys.contains("g t, g T   next, previous view"), "{keys}");
+            assert!(keys.contains("g g, G     first, last row"), "{keys}");
             assert!(!keys.contains("tab "), "{keys}");
         }
     }
@@ -2780,9 +2780,10 @@ mod tests {
 
     // Composition parity with the design pages. A page state and a frame
     // drawn at the same size are each reduced to an outline: the header,
-    // the tab row's views, each panel with its
-    // title, what the panel holds in order, and the footer's keys. Colour, spacing and the sample's own words are not in
-    // it. The page grids under design/frames are vendored by `make design`.
+    // the tab row's views, each panel with its title, what the panel holds in
+    // order, and the footer's keys. Colour, spacing and the sample's own
+    // words are not in it. The page grids under design/frames are vendored by
+    // `make design`.
 
     fn outline(lines: &[String]) -> Vec<String> {
         let digits = |text: &str| -> String {

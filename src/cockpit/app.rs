@@ -783,7 +783,7 @@ impl App {
             self.mode = Mode::List;
             return None;
         }
-        // `g` prefixes a key: `gg` the top, `gt` and `gT` the next and the
+        // `g` prefixes a key: `g g` the top, `g t` and `g T` the next and the
         // previous view, wrapping, from the list and out of the full view.
         // Any other key after it does nothing.
         if after_g {
