@@ -167,7 +167,7 @@ CI runs on Linux only; macOS is gated when a release is published ([releasing gu
 
 For a change to the plain output or to what a run writes, additionally: `make parity` passes against an older dotsync.
 It is not part of `make gate` because it needs an oracle binary, which CI does not have.
-CI fetches `cli-ui` over SSH with a read-only deploy key, the `CLI_UI_DEPLOY_KEY` secret.
+How a build and CI read the private `cli-ui` — the pin, the key, the `CLI_UI_DEPLOY_KEY` secret, granting and rotating access — is described once, in [cli-ui's README](https://github.com/dsaenztagarro/cli-ui#depending-on-it-from-another-repository).
 
 ## Development Workflow
 
