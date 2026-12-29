@@ -27,7 +27,7 @@ The pattern is a rich default with one declared opt-out and no detection, as Zel
 - **The rule is the shared widget crate's.** `cli_ui::glyph_form` decides the form from the declared one and the locale, `cli_ui::locale` finds the locale in force (the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty), and `cli_ui::GlyphForm` is the form with its three spellings. dotsync reads the configuration and the three variables, passes them in, and keeps no copy of the rule, the words or the form.
 - **One opt-out, in the configuration.** `[ui] glyphs` is spelled with the token set's own words. Any other word is a configuration error naming the three, as an unknown key is ([ADR 0009](0009-a-configuration-is-self-contained-and-strict.md)). No environment variable or flag stands beside it.
 - **The form reaches every glyph:** the change and flag marks, the ticks, the key caps, the spinner, the level marks, and the ribbons' ends the shared widgets draw.
-- **The icon-font form is drawn only on a terminal a person reads.** The plain line face, in a pipe, a file, under `CI` or `TERM=dumb`, draws the ASCII form where the rule chose the icon-font one, as it always has; a declared `unicode` stands there. This is dotsync's one addition to the rule, since the rule knows nothing of the output.
+- **The icon-font form is drawn on every terminal a person reads, and only there.** The cockpit and the plain line face on a terminal follow the form alike. The plain line face, in a pipe, a file, under `CI` or `TERM=dumb`, draws the ASCII form where the rule chose the icon-font one, as it always has; a declared `unicode` stands there. This is dotsync's one addition to the rule, since the rule knows nothing of the output.
 - **The `[icons]` overrides still apply on top**, in either renderer.
 
 ## Alternatives considered
@@ -41,7 +41,6 @@ The pattern is a rich default with one declared opt-out and no detection, as Zel
 - **Easy:** a terminal with a Nerd Font draws the cockpit as its pages do, with no configuration, and every client of the design system decides the form the same way.
 - **Harder:** a terminal without a Nerd Font shows boxes until `[ui] glyphs = "unicode"` or `"ascii"` is declared; the troubleshooting guide names it.
 - **New obligation:** a glyph decision in the token set carries all three forms, so the default can draw it; a glyph missing its icon-font form is a brief to `dotsync-ds`.
-- **Open:** the line face on a terminal follows the form as the cockpit does. This reopens if a script is found reading a terminal's output rather than a pipe's.
 
 ## References
 
