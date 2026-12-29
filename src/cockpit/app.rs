@@ -904,7 +904,7 @@ impl App {
 
     /// The keys the footer names for what is on screen, the key list first.
     /// The lowest rank leaves a narrow footer first; the key list, and the way
-    /// out of what waits for an answer, never do (ADR 0019).
+    /// out of what waits for an answer, never do (ADR 0018).
     pub fn hints(&self) -> Vec<Hint<'static>> {
         const fn hint(key: &'static str, label: &'static str, rank: u8) -> Hint<'static> {
             Hint::ranked(key, label, label, rank)

@@ -2,7 +2,7 @@
 //! terminal's size, recomputed each frame. Every colour comes from the
 //! palette and every shared shape from `cli_ui`; the layout is the design
 //! system's, one header row, the views as a tab row, a body of bordered
-//! panels and one footer row (ADR 0019).
+//! panels and one footer row (ADR 0018).
 
 use cli_ui::blocking::render_blocking;
 use cli_ui::panel::render_panel_state;
