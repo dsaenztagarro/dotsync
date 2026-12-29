@@ -15,7 +15,7 @@ That slot is the shared design system's place for what narrows one panel, a filt
 The shared key grammar gives `tab` to the next field and has no number key for a view.
 
 The footer was a row of equal slots that shortened together.
-Every other client of the design system draws the footer as ribbons, names the way to other places once as `g`, and shows a pressed prefix while it waits; a pressed `g` here left no trace.
+The shared design system draws the footer as ribbons, names the way to other places once as `g`, and shows a pressed prefix while it waits; a pressed `g` here left no trace.
 
 The pattern both rows follow is the shared design system's: its ViewTabs and FooterHints specs, which draw the tab row as Zellij draws its tab bar and the footer as Zellij draws its status bar.
 
