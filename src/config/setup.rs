@@ -32,10 +32,11 @@ remote = "$XDG_CONFIG_HOME_MIRROR/nvim"
 # path = "mise/conf.d/machine.toml"
 # as   = "mise/conf.d/laptop.toml"
 
-# Optional: the glyph set the screens draw (ascii, unicode or nerd), and
-# overrides for single glyphs and the three change colours (xterm-256).
+# Optional: the glyph form the screens draw (nerd, the default, unicode or
+# ascii), and overrides for single glyphs and the three change colours
+# (xterm-256).
 # [ui]
-# glyphs = "nerd"
+# glyphs = "unicode"
 # [icons]
 # force = "!"
 # [colors]

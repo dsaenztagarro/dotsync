@@ -12,9 +12,9 @@
 pub mod components;
 pub mod tokens;
 
-use cli_ui::{Glyphs, Theme};
+use cli_ui::{GlyphForm, Glyphs, Theme};
 use ratatui::style::{Color, Modifier, Style};
-use toml::{Table, Value};
+use toml::Table;
 
 use crate::drift::Lean;
 use crate::engine::Kind;
@@ -101,53 +101,34 @@ impl Depth {
     }
 }
 
-/// Which form of a glyph is drawn. It is the person's setting, like a colour
-/// mode: nothing can detect the font a terminal draws with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GlyphSet {
-    /// Characters any monospace font has.
-    #[default]
-    Ascii,
-    Unicode,
-    /// Nerd Fonts icons, for a terminal whose font carries them.
-    Nerd,
-}
-
-impl GlyphSet {
-    /// `[ui] glyphs`, or the plain default.
-    pub fn load(raw: &Table) -> GlyphSet {
-        match raw
-            .get("ui")
-            .and_then(|ui| ui.get("glyphs"))
-            .and_then(Value::as_str)
-        {
-            Some("nerd") => GlyphSet::Nerd,
-            Some("unicode") => GlyphSet::Unicode,
-            _ => GlyphSet::Ascii,
-        }
-    }
-
-    pub fn word(self) -> &'static str {
-        match self {
-            GlyphSet::Ascii => "ascii",
-            GlyphSet::Unicode => "unicode",
-            GlyphSet::Nerd => "nerd",
-        }
-    }
-
-    pub fn draw(self, glyph: Glyph) -> &'static str {
-        match self {
-            GlyphSet::Ascii => glyph.ascii,
-            GlyphSet::Unicode => glyph.unicode,
-            GlyphSet::Nerd => glyph.nerd,
+impl Glyph {
+    /// The glyph in `form`.
+    pub fn drawn(self, form: GlyphForm) -> &'static str {
+        match form {
+            GlyphForm::Nerd => self.nerd,
+            GlyphForm::Unicode => self.unicode,
+            GlyphForm::Ascii => self.ascii,
         }
     }
 }
 
-/// The eight marks of the change and flag vocabulary in the set the person
-/// chose, each followed by its one-cell gap, with `[icons]` on top.
-pub fn icons(set: GlyphSet, raw: &Table) -> Icons {
-    let spaced = |glyph: Glyph| format!("{} ", set.draw(glyph));
+/// The form every glyph is drawn in: `cli_ui`'s rule, given the form `[ui]
+/// glyphs` declares and the locale in force. Output that is not a terminal a
+/// person reads never takes the icon-font form: where the rule chooses it
+/// there, the plain form is drawn, as the line face always has.
+pub fn glyph_form(terminal: bool, declared: Option<GlyphForm>, env: &Env) -> GlyphForm {
+    let (lc_all, lc_ctype, lang) = (env.get("LC_ALL"), env.get("LC_CTYPE"), env.get("LANG"));
+    let locale = cli_ui::locale(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref());
+    match cli_ui::glyph_form(declared, locale).form {
+        GlyphForm::Nerd if !terminal => GlyphForm::Ascii,
+        form => form,
+    }
+}
+
+/// The eight marks of the change and flag vocabulary in `form`, each
+/// followed by its one-cell gap, with `[icons]` on top.
+pub fn icons(form: GlyphForm, raw: &Table) -> Icons {
+    let spaced = |glyph: Glyph| format!("{} ", glyph.drawn(form));
     Icons {
         force: spaced(tokens::GLYPH_FLAG_FORCE),
         only: spaced(tokens::GLYPH_FLAG_ONLY),
@@ -167,13 +148,13 @@ pub fn icons(set: GlyphSet, raw: &Table) -> Icons {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Palette {
     depth: Depth,
-    glyphs: GlyphSet,
+    glyphs: GlyphForm,
     colors: Colors,
     pub icons: Icons,
 }
 
 impl Palette {
-    pub fn new(depth: Depth, glyphs: GlyphSet, raw: &Table) -> Palette {
+    pub fn new(depth: Depth, glyphs: GlyphForm, raw: &Table) -> Palette {
         Palette {
             depth,
             glyphs,
@@ -184,19 +165,19 @@ impl Palette {
 
     /// A palette for tests and for output that is never coloured.
     pub fn plain() -> Palette {
-        Palette::new(Depth::Plain, GlyphSet::Ascii, &Table::new())
+        Palette::new(Depth::Plain, GlyphForm::Ascii, &Table::new())
     }
 
     pub fn depth(&self) -> Depth {
         self.depth
     }
 
-    pub fn glyph_set(&self) -> GlyphSet {
+    pub fn glyph_form(&self) -> GlyphForm {
         self.glyphs
     }
 
     pub fn glyph(&self, glyph: Glyph) -> &'static str {
-        self.glyphs.draw(glyph)
+        glyph.drawn(self.glyphs)
     }
 
     /// The colour `token` paints in; none when the palette is plain.
@@ -366,8 +347,8 @@ mod tests {
 
     #[test]
     fn a_token_paints_exact_or_indexed_and_nothing_when_plain() {
-        let exact = Palette::new(Depth::Exact, GlyphSet::Ascii, &Table::new());
-        let indexed = Palette::new(Depth::Indexed, GlyphSet::Ascii, &Table::new());
+        let exact = Palette::new(Depth::Exact, GlyphForm::Ascii, &Table::new());
+        let indexed = Palette::new(Depth::Indexed, GlyphForm::Ascii, &Table::new());
         assert_eq!(
             exact.colour(tokens::ACCENT),
             Some(Color::Rgb(0x87, 0x87, 0xff))
@@ -381,7 +362,7 @@ mod tests {
     fn a_users_colour_overrides_the_design_systems_for_that_change_kind_alone() {
         let palette = Palette::new(
             Depth::Indexed,
-            GlyphSet::Ascii,
+            GlyphForm::Ascii,
             &raw("[colors]\ndiff_additions = 46\n"),
         );
         assert_eq!(palette.change(Kind::Added).fg, Some(Color::Indexed(46)));
@@ -391,37 +372,75 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_plain_glyph_set_is_the_default_and_nerd_is_opted_into() {
-        assert_eq!(GlyphSet::load(&Table::new()), GlyphSet::Ascii);
-        assert_eq!(
-            GlyphSet::load(&raw("[ui]\nglyphs = \"nerd\"\n")),
-            GlyphSet::Nerd
-        );
-        assert_eq!(icons(GlyphSet::Ascii, &Table::new()), Icons::ascii());
-        assert_eq!(
-            icons(GlyphSet::Nerd, &Table::new()).created,
-            format!("{} ", tokens::ICON_NF_COD_ADD.nerd)
-        );
+    fn env(pairs: &[(&str, &str)]) -> Env {
+        Env::fixed(pairs.iter().map(|(k, v)| (*k, *v)))
     }
 
     #[test]
-    fn the_shared_widgets_draw_every_mark_in_the_set_the_person_chose() {
-        for set in [GlyphSet::Ascii, GlyphSet::Unicode, GlyphSet::Nerd] {
-            let palette = Palette::new(Depth::Plain, set, &Table::new());
-            let glyphs = palette.glyphs();
-            assert_eq!(glyphs.key("enter"), set.draw(tokens::GLYPH_KEY_ENTER));
-            assert_eq!(glyphs.key("space"), set.draw(tokens::GLYPH_KEY_SPACE));
-            assert_eq!(glyphs.level_error, set.draw(tokens::GLYPH_LEVEL_ERROR));
-            assert_eq!(glyphs.spinner, set.draw(tokens::GLYPH_SPINNER));
+    fn a_utf8_terminal_draws_the_icon_font_form_unless_the_config_declares_another() {
+        for utf8 in [env(&[("LANG", "en_GB.UTF-8")]), env(&[])] {
+            assert_eq!(glyph_form(true, None, &utf8), GlyphForm::Nerd);
+            for form in GlyphForm::ALL {
+                assert_eq!(glyph_form(true, Some(form), &utf8), form);
+            }
         }
     }
 
     #[test]
-    fn a_users_icon_overrides_the_chosen_sets() {
-        let icons = icons(GlyphSet::Nerd, &raw("[icons]\nforce = \"F \"\n"));
+    fn a_terminal_in_another_character_set_draws_ascii_whatever_the_config_declares() {
+        let c = env(&[("LC_ALL", "C"), ("LANG", "en_GB.UTF-8")]);
+        assert_eq!(glyph_form(true, None, &c), GlyphForm::Ascii);
+        for form in GlyphForm::ALL {
+            assert_eq!(glyph_form(true, Some(form), &c), GlyphForm::Ascii);
+        }
+    }
+
+    #[test]
+    fn output_that_is_not_a_terminal_never_takes_the_icon_font_form() {
+        let utf8 = env(&[("LANG", "en_GB.UTF-8")]);
+        assert_eq!(glyph_form(false, None, &utf8), GlyphForm::Ascii);
+        assert_eq!(
+            glyph_form(false, Some(GlyphForm::Nerd), &utf8),
+            GlyphForm::Ascii
+        );
+        assert_eq!(
+            glyph_form(false, Some(GlyphForm::Unicode), &utf8),
+            GlyphForm::Unicode
+        );
+        assert_eq!(
+            icons(glyph_form(false, None, &utf8), &Table::new()),
+            Icons::ascii()
+        );
+    }
+
+    #[test]
+    fn the_change_and_flag_marks_follow_the_form() {
+        assert_eq!(icons(GlyphForm::Ascii, &Table::new()), Icons::ascii());
+        assert_eq!(
+            icons(GlyphForm::Nerd, &Table::new()).created,
+            format!("{} ", tokens::GLYPH_CHANGE_ADDED.nerd)
+        );
+    }
+
+    #[test]
+    fn the_shared_widgets_draw_every_mark_in_the_form_chosen() {
+        for form in GlyphForm::ALL {
+            let palette = Palette::new(Depth::Plain, form, &Table::new());
+            let glyphs = palette.glyphs();
+            assert_eq!(glyphs.key("enter"), tokens::GLYPH_KEY_ENTER.drawn(form));
+            assert_eq!(glyphs.key("space"), tokens::GLYPH_KEY_SPACE.drawn(form));
+            assert_eq!(glyphs.level_error, tokens::GLYPH_LEVEL_ERROR.drawn(form));
+            assert_eq!(glyphs.spinner, tokens::GLYPH_SPINNER.drawn(form));
+            assert_eq!(glyphs.ribbon_open, tokens::GLYPH_RIBBON_OPEN.drawn(form));
+            assert_eq!(glyphs.ribbon_close, tokens::GLYPH_RIBBON_CLOSE.drawn(form));
+        }
+    }
+
+    #[test]
+    fn a_users_icon_overrides_the_chosen_form() {
+        let icons = icons(GlyphForm::Nerd, &raw("[icons]\nforce = \"F \"\n"));
         assert_eq!(icons.force, "F ");
-        assert_eq!(icons.only, format!("{} ", tokens::ICON_NF_FA_PLUS.nerd));
+        assert_eq!(icons.only, format!("{} ", tokens::GLYPH_FLAG_ONLY.nerd));
     }
 
     #[test]

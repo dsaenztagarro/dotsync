@@ -118,6 +118,7 @@ dotsync-ds/dist/tokens.toml  ->  design/tokens.toml  ->  UPDATE_TOKENS=1 cargo t
 
 - `design/frames/*.txt` are four page states as rows and columns of text, vendored by the same `make design`. A test reduces each cockpit view and its grid to an outline of regions, nesting and row order and fails when they differ.
 - `design/tokens.toml` is vendored by `make design`, stamped with the revision it came from. `src/ui/tokens.rs` is generated, and `cargo test --test tokens` fails while it is hand-edited or stale.
+- **Every glyph is drawn in its icon-font form** unless `[ui] glyphs` declares `unicode` or `ascii`, and in ASCII under a locale that is not UTF-8; the rule is `cli-ui`'s `glyph_form`, and dotsync keeps no copy. Output that is not a terminal never takes the icon-font form ([ADR 0019](docs/architecture/decisions/0019-every-glyph-is-drawn-in-its-icon-font-form-unless-the-config-declares-another.md)).
 - **No colour or glyph outside the token set**, the person's `[colors]` and `[icons]`, and the plain renderer's fixed defaults. A missing token is a brief to `dotsync-ds`, never a local literal.
 - **A view composes only from a closed inventory**: `cli-ui`'s widgets and the components in `ui::INVENTORY`. A widget every terminal client needs goes to `cli-ds` through its briefs.
 - **Every read the cockpit shows is also a verb** with a stable, field-ordered plain line and `--json`, colour gated on a terminal and on `NO_COLOR`, and an exit code that answers a question about the domain.

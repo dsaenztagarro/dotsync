@@ -20,7 +20,7 @@ use crate::plan::Filter;
 use crate::render::{Colors, Logger};
 use crate::run::{Options, Run};
 use crate::state::SyncState;
-use crate::ui::{self, Depth, GlyphSet, Palette, tokens};
+use crate::ui::{self, Depth, Palette, tokens};
 use crate::watch;
 
 /// The run did what was asked.
@@ -250,7 +250,8 @@ fn palette_for(config: Option<&Config>, env: &Env, terminal: bool) -> Palette {
     let raw = config
         .map(|config| config.raw().clone())
         .unwrap_or_default();
-    Palette::new(Depth::of(terminal, env), GlyphSet::load(&raw), &raw)
+    let form = ui::glyph_form(terminal, config.and_then(Config::glyphs), env);
+    Palette::new(Depth::of(terminal, env), form, &raw)
 }
 
 fn load_failed(error: &ConfigError, cockpit: bool, env: &Env) -> i32 {
@@ -303,7 +304,7 @@ fn sync(direction: Direction, asked: Asked, env: &Env) -> i32 {
         Err(error) => return load_failed(&error, cockpit, env),
     };
     let filter = Filter::new(paths, config.env());
-    let glyphs = GlyphSet::load(config.raw());
+    let glyphs = ui::glyph_form(read_by_a_person(env, stdout_tty), config.glyphs(), env);
 
     if cockpit {
         let session = Session {
@@ -378,7 +379,8 @@ fn watch_verb(args: &WatchArgs, env: &Env) -> i32 {
     let stdout = io::stdout();
     let mut out = stdout.lock();
     let mut log = Logger::new(&mut out, colour_on(env, io::stdout().is_terminal()));
-    let icons = ui::icons(GlyphSet::load(config.raw()), config.raw());
+    let terminal = read_by_a_person(env, io::stdout().is_terminal());
+    let icons = ui::icons(ui::glyph_form(terminal, config.glyphs(), env), config.raw());
     let options = Options {
         quiet: args.quiet,
         verbose: args.show.verbose,
@@ -798,6 +800,87 @@ mod tests {
                     || arm.starts_with("load_failed(&error, "),
                 "a configuration that fails to load goes to `{arm}`"
             );
+        }
+    }
+
+    /// The palette the cockpit opens with, under a configuration holding
+    /// `declared` and two mappings, in `env`.
+    fn cockpit_palette(declared: &str, env: &Env) -> Palette {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dotsync.toml");
+        let mappings = "[[sync.mappings]]\nlocal = \"/a\"\nremote = \"/b\"\n";
+        std::fs::write(&path, format!("{declared}{mappings}")).unwrap();
+        let config = Config::load(path.to_str().unwrap(), Direction::Push, env).unwrap();
+        palette_for(Some(&config), env, true)
+    }
+
+    /// Every glyph the cockpit draws, read as the shared widgets and dotsync's
+    /// own components read them.
+    fn drawn(palette: &Palette) -> Vec<String> {
+        use cli_ui::Theme;
+        let glyphs = palette.glyphs();
+        let mut drawn: Vec<String> = [
+            glyphs.ribbon_open,
+            glyphs.ribbon_close,
+            glyphs.key_enter,
+            glyphs.key_space,
+            glyphs.spinner,
+            glyphs.level_error,
+            glyphs.punct_ellipsis,
+            palette.glyph(tokens::GLYPH_CHECK_ON),
+        ]
+        .map(str::to_string)
+        .to_vec();
+        drawn.push(palette.icons.created.trim_end().to_string());
+        drawn.push(palette.icons.force.trim_end().to_string());
+        drawn
+    }
+
+    fn in_form(form: cli_ui::GlyphForm) -> Vec<String> {
+        [
+            tokens::GLYPH_RIBBON_OPEN,
+            tokens::GLYPH_RIBBON_CLOSE,
+            tokens::GLYPH_KEY_ENTER,
+            tokens::GLYPH_KEY_SPACE,
+            tokens::GLYPH_SPINNER,
+            tokens::GLYPH_LEVEL_ERROR,
+            tokens::GLYPH_PUNCT_ELLIPSIS,
+            tokens::GLYPH_CHECK_ON,
+            tokens::GLYPH_CHANGE_ADDED,
+            tokens::GLYPH_FLAG_FORCE,
+        ]
+        .map(|glyph| glyph.drawn(form).to_string())
+        .to_vec()
+    }
+
+    fn utf8() -> Env {
+        Env::fixed([("LANG", "en_GB.UTF-8"), ("TERM", "xterm-256color")])
+    }
+
+    #[test]
+    fn with_no_configuration_the_cockpit_draws_the_icon_font_form() {
+        let palette = cockpit_palette("", &utf8());
+        assert_eq!(drawn(&palette), in_form(cli_ui::GlyphForm::Nerd));
+    }
+
+    #[test]
+    fn a_declared_glyphs_value_other_than_nerd_is_kept_on_a_utf8_terminal() {
+        for form in cli_ui::GlyphForm::ALL {
+            let palette = cockpit_palette(&format!("[ui]\nglyphs = \"{form}\"\n"), &utf8());
+            assert_eq!(drawn(&palette), in_form(form), "{form}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_whose_locale_is_not_utf8_draws_ascii_whatever_is_declared() {
+        let c = Env::fixed([("LC_ALL", "C"), ("LANG", "en_GB.UTF-8")]);
+        assert_eq!(
+            drawn(&cockpit_palette("", &c)),
+            in_form(cli_ui::GlyphForm::Ascii)
+        );
+        for form in cli_ui::GlyphForm::ALL {
+            let palette = cockpit_palette(&format!("[ui]\nglyphs = \"{form}\"\n"), &c);
+            assert_eq!(drawn(&palette), in_form(cli_ui::GlyphForm::Ascii), "{form}");
         }
     }
 }

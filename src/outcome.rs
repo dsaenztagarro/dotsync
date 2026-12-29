@@ -81,8 +81,13 @@ impl Outcome {
             })
             .collect();
         let (mapping, problem) = problem_of(&first, rest.last().copied());
-        if let Some(mapping) = mapping {
-            facts.push(("mapping", mapping));
+        if let Some(context) = mapping {
+            let label = if context_header(&context).is_some() {
+                "mapping"
+            } else {
+                "setting"
+            };
+            facts.push((label, context));
         }
         // The fix names the valid keys, so the problem does not repeat them.
         let problem = match (&found, problem.split_once(". Valid keys are: ")) {
@@ -342,6 +347,10 @@ pub fn excerpt(message: &str, files: &[(String, String)]) -> Option<Excerpt> {
             .map(|found| found.fix("merge that file into the one including it"));
     }
 
+    if first.starts_with("Configuration error in [ui] glyphs: ") {
+        return assigned("glyphs", "not a glyph form");
+    }
+
     let (mapping, problem) = problem_of(first, None);
     let names = quoted(&problem);
     let valid = problem
@@ -471,6 +480,30 @@ mod tests {
         assert_eq!(lines[3], "  problem  Unknown key 'colour'");
         assert_eq!(lines[4], "           1 │ colour = 1");
         assert_eq!(lines[6], "  fix      use one of: sync");
+    }
+
+    #[test]
+    fn a_refused_setting_is_named_as_a_setting_and_pointed_at_its_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dotsync.toml");
+        std::fs::write(
+            &path,
+            "[ui]\nglyphs = \"fancy\"\n[[sync.mappings]]\nlocal = \"a\"\nremote = \"b\"\n",
+        )
+        .unwrap();
+        let error = crate::config::Config::load(
+            path.to_str().unwrap(),
+            crate::config::Direction::Push,
+            &env(),
+        )
+        .unwrap_err();
+        let lines = Outcome::config_error(&error, &env()).lines(&Palette::plain());
+        assert_eq!(lines[2], "  setting  [ui] glyphs", "{lines:?}");
+        assert_eq!(lines[5], "           2 │ glyphs = \"fancy\"", "{lines:?}");
+        assert_eq!(
+            lines[6], "             │ ^^^^^^ not a glyph form",
+            "{lines:?}"
+        );
     }
 
     fn file(text: &str) -> Vec<(String, String)> {

@@ -82,6 +82,6 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 ## Colour and glyphs
 
 The colours come from the shared terminal design system, in truecolor or 256 colours as the terminal claims, and none when `NO_COLOR` is set.
-Every mark, the ticks, the footer's enter (`>`) and space (`_`) caps and the loading spinner included, is a plain character unless `[ui] glyphs` says otherwise; see [the configuration guide](configuration.md#6-adjust-how-it-looks).
+Every mark, the tab row's and the footer's ribbon ends, the ticks, the key caps and the loading spinner included, is drawn in its Nerd Fonts form unless `[ui] glyphs` declares `unicode` or `ascii`; a terminal whose locale is not UTF-8 draws plain characters whatever is declared. See [the configuration guide](configuration.md#6-adjust-how-it-looks).
 
 How the cockpit works inside: [the cockpit explainer](../architecture/tui-cockpit.md).

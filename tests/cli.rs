@@ -127,6 +127,39 @@ fn a_piped_preview_prints_plain_lines_with_no_escape_and_writes_nothing() {
 }
 
 #[test]
+fn non_interactive_output_never_carries_the_icon_font_form() {
+    use dotsync::ui::tokens::{GLYPH_CHANGE_ADDED, GLYPH_FLAG_FORCE};
+    let mappings =
+        "[[sync.mappings]]\nlocal = \"$ROOT/local\"\nremote = \"$ROOT/mirror\"\nforce = true\n";
+    for declared in ["", "[ui]\nglyphs = \"nerd\"\n"] {
+        let world = World::new(&format!("{declared}{mappings}"));
+        world.write("local/new", "x");
+        let status = String::from_utf8(
+            world
+                .command(&[])
+                .env("LANG", "en_GB.UTF-8")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let push = String::from_utf8(
+            world
+                .command(&["push"])
+                .env("LANG", "en_GB.UTF-8")
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+        let force = format!("  {} $ROOT/local", GLYPH_FLAG_FORCE.ascii);
+        assert!(status.contains(&force), "{declared:?}\n{status}");
+        let added = format!("{} $ROOT/mirror/new", GLYPH_CHANGE_ADDED.ascii);
+        assert!(push.contains(&added), "{declared:?}\n{push}");
+    }
+}
+
+#[test]
 fn an_applied_run_narrowed_to_a_path_writes_only_what_is_under_it() {
     let world = World::two_way();
     world.write("local/nvim/init.lua", "set number\n");

@@ -303,7 +303,7 @@ impl Session {
             options.push(pair("includes", paths::tilde(include, env)));
         }
         options.push(pair("force hooks", word(self.options.force_hooks)));
-        options.push(pair("glyphs", self.palette.glyph_set().word().to_string()));
+        options.push(pair("glyphs", self.palette.glyph_form().word().to_string()));
         options.push(pair("colour", self.palette.depth().word().to_string()));
         options.push(pair("backups", paths::tilde(&config.backups_root(), env)));
 
