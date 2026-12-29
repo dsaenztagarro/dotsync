@@ -2863,7 +2863,7 @@ mod tests {
         out
     }
 
-    /// What each ribbon of a row says, whichever glyph set drew its two ends.
+    /// What each ribbon of a row says, whichever glyph form drew its two ends.
     fn ribbons(line: &str) -> Vec<&str> {
         let ends = [tokens::GLYPH_RIBBON_OPEN, tokens::GLYPH_RIBBON_CLOSE]
             .map(|glyph| [glyph.nerd, glyph.unicode, glyph.ascii]);
@@ -2873,8 +2873,8 @@ mod tests {
             .collect()
     }
 
-    /// The word for a key cap, whichever glyph set drew it: a page draws its
-    /// caps in one set and the frame in another. A page's grid holds one
+    /// The word for a key cap, whichever glyph form drew it: a page draws its
+    /// caps in one form and the frame in another. A page's grid holds one
     /// replacement character for a glyph outside the basic plane, so the drawn
     /// caps compare as one word, by their place in the row.
     fn key_word(cap: &str) -> &str {
@@ -3027,7 +3027,7 @@ mod tests {
     }
 
     #[test]
-    fn the_composition_check_ignores_colour_padding_and_the_glyph_set() {
+    fn the_composition_check_ignores_colour_padding_and_the_glyph_form() {
         let tight = vec![
             "dotsync  ›  pull".to_string(),
             "\u{e0d7} differences 2 \u{e0b0}\u{e0d7} mappings 1 \u{e0b0}".to_string(),

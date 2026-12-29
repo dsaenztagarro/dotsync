@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_users_icon_overrides_the_chosen_sets() {
+    fn a_users_icon_overrides_the_chosen_form() {
         let icons = icons(GlyphForm::Nerd, &raw("[icons]\nforce = \"F \"\n"));
         assert_eq!(icons.force, "F ");
         assert_eq!(icons.only, format!("{} ", tokens::GLYPH_FLAG_ONLY.nerd));
