@@ -48,6 +48,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Fixed
 
+- **A ribbon's two arrows match.** In the tab row and the footer the arrow a ribbon opens with was a different size from the one it closes with, and its edges were soft: a terminal draws the closing arrow itself, to the exact pixels of the cell, and took the opening one from the font. Both ends are now that one arrow, and the opening one is drawn cut out of the ribbon's fill, as Zellij draws its ribbons. The Unicode and ASCII forms are unchanged.
+
 - **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).
 
 - **A missing destination is new files, not an invalid mapping.** The preview lists them and the apply creates the folder, and `status` and `drift` list a folder only one side has. A push creates it only inside a git repository, so it never takes the place of a mirror not cloned yet, and `drift` fails with the reason rather than reporting that the sides agree. A file on one side and a folder on the other is still invalid.
