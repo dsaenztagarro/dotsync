@@ -311,6 +311,8 @@ impl Theme for Palette {
             spinner: self.glyph(tokens::GLYPH_SPINNER),
             ribbon_open: self.glyph(tokens::GLYPH_RIBBON_OPEN),
             ribbon_close: self.glyph(tokens::GLYPH_RIBBON_CLOSE),
+            scroll_up: self.glyph(tokens::GLYPH_SCROLL_UP),
+            scroll_down: self.glyph(tokens::GLYPH_SCROLL_DOWN),
         }
     }
 }

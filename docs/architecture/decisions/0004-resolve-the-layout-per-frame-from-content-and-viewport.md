@@ -39,6 +39,8 @@ The content itself varies as much as the viewport: path lengths differ per confi
 | The panel hugs its list | A stacked panel sits directly under the last row, not at the bottom of a tall screen; only the key hints stay pinned to the bottom edge. |
 | Overflow is visible | A list longer than its window ends in a `row N of M` indicator. |
 
+The overflow rule is superseded by [ADR 0020](0020-a-long-list-is-one-window-and-its-border-counts-the-rows-out-of-sight.md): the panel's top border counts the rows out of sight.
+
 Two last-resort guards close the loop: every line is truncated to the viewport width and the frame to its height, so an arithmetic slip degrades a frame instead of wrapping the terminal.
 
 ## Alternatives considered

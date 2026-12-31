@@ -267,6 +267,14 @@ pub const GLYPH_KEY_SPACE: Glyph = Glyph {
     ascii: "_",
 };
 
+/// U+F0312, U+21E5, or `|`.
+pub const GLYPH_KEY_TAB: Glyph = Glyph {
+    name: "key-tab",
+    nerd: "\u{f0312}",
+    unicode: "\u{21e5}",
+    ascii: "|",
+};
+
 /// U+E0D7, U+2590, or `[`.
 pub const GLYPH_RIBBON_OPEN: Glyph = Glyph {
     name: "ribbon-open",
@@ -297,6 +305,22 @@ pub const GLYPH_CHECK_OFF: Glyph = Glyph {
     nerd: "\u{f0131}",
     unicode: "\u{2610}",
     ascii: "-",
+};
+
+/// U+F005D, U+2191, or `^`.
+pub const GLYPH_SCROLL_UP: Glyph = Glyph {
+    name: "scroll-up",
+    nerd: "\u{f005d}",
+    unicode: "\u{2191}",
+    ascii: "^",
+};
+
+/// U+F0045, U+2193, or `v`.
+pub const GLYPH_SCROLL_DOWN: Glyph = Glyph {
+    name: "scroll-down",
+    nerd: "\u{f0045}",
+    unicode: "\u{2193}",
+    ascii: "v",
 };
 
 /// U+F0A9E U+F0A9F U+F0AA0 U+F0AA1 U+F0AA2 U+F0AA3 U+F0AA4 U+F0AA5, U+280B U+2819 U+2839 U+2838 U+283C U+2834 U+2826 U+2827 U+2807 U+280F, or `|/-\`.
@@ -449,6 +473,12 @@ pub const ICON_NF_MD_KEYBOARD_SPACE: Icon = Icon {
     nerd: "\u{f1050}",
 };
 
+/// U+F0312.
+pub const ICON_NF_MD_KEYBOARD_TAB: Icon = Icon {
+    name: "nf-md-keyboard_tab",
+    nerd: "\u{f0312}",
+};
+
 /// U+F0132.
 pub const ICON_NF_MD_CHECKBOX_MARKED: Icon = Icon {
     name: "nf-md-checkbox_marked",
@@ -459,6 +489,18 @@ pub const ICON_NF_MD_CHECKBOX_MARKED: Icon = Icon {
 pub const ICON_NF_MD_CHECKBOX_BLANK_OUTLINE: Icon = Icon {
     name: "nf-md-checkbox_blank_outline",
     nerd: "\u{f0131}",
+};
+
+/// U+F005D.
+pub const ICON_NF_MD_ARROW_UP: Icon = Icon {
+    name: "nf-md-arrow_up",
+    nerd: "\u{f005d}",
+};
+
+/// U+F0045.
+pub const ICON_NF_MD_ARROW_DOWN: Icon = Icon {
+    name: "nf-md-arrow_down",
+    nerd: "\u{f0045}",
 };
 
 /// U+F0A9E.
