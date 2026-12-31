@@ -447,7 +447,7 @@ fn noun(tab: Tab, count: usize) -> &'static str {
     }
 }
 
-fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &Palette) {
+fn render_list(frame: &mut Frame, area: Rect, app: &mut App, tall: bool, palette: &Palette) {
     let visible = app.visible();
     let shown = app.visible_count();
     let base = if app.search.is_empty() {
@@ -458,7 +458,7 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
     };
     let overlaid = !matches!(app.mode, Mode::List);
     let focus = if overlaid { Focus::Idle } else { Focus::Held };
-    let block = panel(title_with_query(&base, &app.search), focus, palette);
+    let mut block = panel(title_with_query(&base, &app.search), focus, palette);
 
     // The count slot never lies: a read in flight and a read that failed
     // have counted nothing, so neither shows a number or the rows of the
@@ -498,6 +498,16 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
 
     let inner = block.inner(area);
     let cursor = app.cursor();
+    // A list longer than its panel is one window onto its rows, and the top
+    // border counts the rows out of sight (ADR 0020). The window is stood
+    // before the border is drawn, so the counts are this frame's.
+    let headed = app.current() == Tab::Mappings && !visible.is_empty() && tall;
+    let room = (inner.height as usize).saturating_sub(caveats.len() + usize::from(headed));
+    let window = app.stand(room);
+    let app = &*app;
+    if let Some(counts) = app.window().indicator(palette) {
+        block = block.title_top(counts.right_aligned());
+    }
     frame.render_widget(block, area);
 
     let mut top = inner.y;
@@ -532,29 +542,14 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
     let row_width = inner.width.saturating_sub(2) as usize;
     let query = app.search.query.as_str();
     let layout = MappingsLayout::of(app, &visible, row_width, palette);
-    if app.current() == Tab::Mappings && !visible.is_empty() && tall {
+    if headed {
         take_row(vec![layout.header(palette)], frame);
     }
-    let mut rows_area = Rect {
+    let rows_area = Rect {
         y: top,
         height: (inner.y + inner.height).saturating_sub(top),
         ..inner
     };
-    // A list longer than its panel ends on the line saying where the cursor is.
-    if visible.len() > rows_area.height as usize && rows_area.height >= 2 {
-        rows_area.height -= 1;
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                format!("  row {} of {}", cursor + 1, visible.len()),
-                palette.muted(),
-            )),
-            Rect {
-                y: rows_area.y + rows_area.height,
-                height: 1,
-                ..rows_area
-            },
-        );
-    }
     if visible.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled(empty_hint(app), palette.muted()))
@@ -574,7 +569,8 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
         .max()
         .unwrap_or(0)
         .min(row_width / 2);
-    let items: Vec<ListItem> = visible
+    // Only the rows in the window are built.
+    let items: Vec<ListItem> = visible[window.clone()]
         .iter()
         .map(|&at| {
             ListItem::new(match app.current() {
@@ -614,7 +610,11 @@ fn render_list(frame: &mut Frame, area: Rect, app: &App, tall: bool, palette: &P
             palette.selection()
         });
     let mut state = ListState::default();
-    state.select(Some(cursor));
+    state.select(
+        cursor
+            .checked_sub(window.start)
+            .filter(|at| *at < window.len()),
+    );
     frame.render_stateful_widget(list, rows_area, &mut state);
 }
 
@@ -1328,27 +1328,22 @@ fn render_describe(
     let mut block = panel(title.clone(), Focus::Held, palette);
     let inner = block.inner(body);
     let height = inner.height as usize;
-    app.clamp_scroll(lines.len(), height);
-    let Mode::Describe { scroll } = app.mode else {
+    let Some(scroll) = app.full_window() else {
         return;
     };
-    if lines.len() > height {
-        block = block.title_bottom(
-            Line::from(Span::styled(
-                format!(
-                    " line {}–{} of {} ",
-                    scroll + 1,
-                    (scroll + height).min(lines.len()),
-                    lines.len()
-                ),
-                palette.muted(),
-            ))
-            .alignment(Alignment::Right),
-        );
+    // The same window as a list's, with no cursor to follow, and the same
+    // counts on the top border (ADR 0020).
+    let window = scroll.fit(None, lines.len(), height);
+    if let Some(counts) = scroll.indicator(palette) {
+        block = block.title_top(counts.right_aligned());
     }
     frame.render_widget(block, body);
     draw_title_meta(frame, body, &title, "esc back", palette.muted());
-    let shown: Vec<Line> = lines.into_iter().skip(scroll).take(height).collect();
+    let shown: Vec<Line> = lines
+        .into_iter()
+        .skip(window.start)
+        .take(window.len())
+        .collect();
     frame.render_widget(Paragraph::new(shown), inner);
 }
 
@@ -1517,7 +1512,8 @@ fn render_keys(frame: &mut Frame, body: Rect, app: &App, palette: &Palette) {
     }
     lines.extend([
         key("j/k", "move"),
-        key("pgup pgdn", "page"),
+        key("^d ^u", "half a page down, up"),
+        key("^f ^b", "a page down, up, as pgdn and pgup"),
         key("g g, G", "first, last row"),
         key("/", "filter"),
         key("g t, g T", "next, previous view"),
@@ -1689,6 +1685,7 @@ mod tests {
     use cli_ui::GlyphForm;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use toml::Table;
 
     fn draw(app: &mut App, palette: &Palette, width: u16, height: u16) -> Vec<String> {
@@ -1867,7 +1864,8 @@ mod tests {
         );
         press(&mut app, "g");
         let top = screen(&mut app, 100, 20);
-        assert!(top.contains("line 1–"), "{top}");
+        assert!(top.contains("+line 0"), "{top}");
+        assert!(!top.contains("+line 79"), "{top}");
     }
 
     #[test]
@@ -1885,7 +1883,6 @@ mod tests {
 
     #[test]
     fn tab_shift_tab_and_digits_leave_the_view_where_it_is() {
-        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let (_world, mut app) = pending_push();
         press(&mut app, "gt");
         let keys = [
@@ -2166,18 +2163,187 @@ mod tests {
         assert!(!text.contains("scroll"), "{text}");
     }
 
-    #[test]
-    fn a_list_longer_than_its_panel_ends_on_the_line_saying_where_the_cursor_is() {
+    /// A push of `files` added files, which is that many rows.
+    fn long_list(files: usize) -> (World, App) {
         let world = World::new();
-        for at in 0..30 {
+        for at in 0..files {
             world.write(&format!("local/file{at:02}"), "x");
         }
-        let (_, mut app) = world.app("push");
+        let (_, app) = world.app("push");
+        (world, app)
+    }
+
+    /// The files the list shows, first to last, at 80 columns.
+    fn files_shown(app: &mut App, rows: u16) -> Vec<String> {
+        draw(app, &Palette::plain(), 80, rows)
+            .iter()
+            .filter(|line| line.starts_with('┃'))
+            .filter_map(|line| line.split_whitespace().find(|word| word.contains("/file")))
+            .map(|path| path.rsplit('/').next().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_list_longer_than_its_panel_spends_no_row_on_where_the_cursor_is() {
+        let (_world, mut app) = long_list(30);
         press(&mut app, "jj");
         let lines = draw(&mut app, &Palette::plain(), 80, 11);
-        assert!(lines[8].contains("  row 3 of 30"), "{}", lines[8]);
+        assert!(lines[2].starts_with("┏ 30 changes "), "{}", lines[2]);
+        assert!(lines[8].contains("file05"), "{}", lines[8]);
         assert!(lines[9].starts_with('┗'), "{}", lines[9]);
-        assert!(lines[7].contains("file04"), "{}", lines[7]);
+        assert!(!lines.join("\n").contains("row 3 of 30"), "{lines:#?}");
+    }
+
+    #[test]
+    fn the_top_border_counts_the_rows_out_of_sight_and_says_nothing_when_all_fit() {
+        let (_world, mut app) = long_list(30);
+        let border = |app: &mut App, rows: u16| draw(app, &Palette::plain(), 80, rows)[2].clone();
+
+        // Six rows in sight: nothing above the first, 24 below. The plain
+        // palette draws the two marks in their ASCII form.
+        let top = border(&mut app, 11);
+        assert!(top.ends_with("━ 24 v ┓"), "{top}");
+        press(&mut app, "G");
+        let end = border(&mut app, 11);
+        assert!(end.ends_with("━ ^ 24 ┓"), "{end}");
+        for _ in 0..10 {
+            press(&mut app, "k");
+        }
+        let middle = border(&mut app, 11);
+        assert!(middle.ends_with("━ ^ 17 · 7 v ┓"), "{middle}");
+
+        // A terminal tall enough for every row counts nothing.
+        let whole = border(&mut app, 40);
+        assert!(!whole.contains(" v ") && !whole.contains(" ^ "), "{whole}");
+    }
+
+    #[test]
+    fn moving_inside_the_window_moves_the_cursor_and_the_list_stays_still() {
+        let (_world, mut app) = long_list(30);
+        press(&mut app, "G");
+        let at_the_end = files_shown(&mut app, 15);
+        assert_eq!(at_the_end.len(), 10);
+        assert_eq!(at_the_end.last().map(String::as_str), Some("file29"));
+
+        // Up through the window, as far as its margin: the same ten rows.
+        for _ in 0..7 {
+            press(&mut app, "k");
+            assert_eq!(files_shown(&mut app, 15), at_the_end);
+        }
+        assert_eq!(app.cursor(), 22);
+        // One more would leave fewer than two rows above the cursor.
+        press(&mut app, "k");
+        let moved = files_shown(&mut app, 15);
+        assert_eq!(moved.first().map(String::as_str), Some("file19"));
+        assert_eq!(moved.last().map(String::as_str), Some("file28"));
+    }
+
+    #[test]
+    fn the_cursor_keeps_two_rows_of_context_while_rows_remain_that_way() {
+        let (_world, mut app) = long_list(30);
+        files_shown(&mut app, 15);
+        // Ten rows in sight: the window is still until the cursor is three
+        // from its last row, then moves a row with it.
+        for (cursor, first) in [(7, "file00"), (8, "file01"), (9, "file02")] {
+            while app.cursor() < cursor {
+                press(&mut app, "j");
+            }
+            assert_eq!(files_shown(&mut app, 15)[0], first, "cursor on {cursor}");
+        }
+        // At the last rows no row is left blank that a row could fill.
+        press(&mut app, "G");
+        assert_eq!(files_shown(&mut app, 15)[0], "file20");
+    }
+
+    #[test]
+    fn a_page_is_the_rows_in_view_and_half_of_one_is_half_of_them() {
+        let page = KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE);
+        let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        for (rows, in_view) in [(11, 6), (15, 10), (25, 20)] {
+            let (_world, mut app) = long_list(60);
+            assert_eq!(files_shown(&mut app, rows).len(), in_view);
+            app.on_key(page);
+            assert_eq!(app.cursor(), in_view, "pgdn at {rows} rows");
+            files_shown(&mut app, rows);
+            app.on_key(ctrl('f'));
+            assert_eq!(app.cursor(), 2 * in_view, "ctrl+f at {rows} rows");
+            app.on_key(ctrl('b'));
+            assert_eq!(app.cursor(), in_view, "ctrl+b at {rows} rows");
+            app.on_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+            assert_eq!(app.cursor(), 0, "pgup at {rows} rows");
+            app.on_key(ctrl('d'));
+            assert_eq!(app.cursor(), in_view / 2, "ctrl+d at {rows} rows");
+            app.on_key(ctrl('u'));
+            assert_eq!(app.cursor(), 0, "ctrl+u at {rows} rows");
+        }
+    }
+
+    #[test]
+    fn each_view_keeps_its_own_window_and_a_filter_starts_at_its_first_match() {
+        let (_world, mut app) = long_list(30);
+        press(&mut app, "G");
+        assert_eq!(files_shown(&mut app, 15)[0], "file20");
+        // Away to another view and back: the window is where it was.
+        press(&mut app, "gtgT");
+        assert_eq!(files_shown(&mut app, 15)[0], "file20");
+        // A filter narrows the rows and the cursor goes to the first of them.
+        press(&mut app, "/file1\n");
+        let matched = files_shown(&mut app, 12);
+        assert_eq!(matched[0], "file10");
+        assert_eq!(app.cursor(), 0);
+    }
+
+    #[test]
+    fn the_full_view_is_the_same_window_with_no_cursor_and_the_same_counts() {
+        let world = World::new();
+        let lines: Vec<String> = (0..80).map(|n| format!("line {n}")).collect();
+        world.write("local/long", &lines.join("\n"));
+        let (_, mut app) = world.app("push");
+        press(&mut app, "\n");
+        let top = draw(&mut app, &Palette::plain(), 100, 20);
+        let in_view = top.iter().filter(|line| line.starts_with('┃')).count();
+        assert!(
+            top[2].contains(" v ") && !top[2].contains(" ^ "),
+            "{}",
+            top[2]
+        );
+        assert!(!top.join("\n").contains(" of 8"), "{top:#?}");
+        let first = |lines: &[String]| -> String {
+            lines
+                .iter()
+                .find_map(|line| line.split_once("+line "))
+                .map(|(_, rest)| rest.split_whitespace().next().unwrap().to_string())
+                .expect("a line of the file")
+        };
+        let from = first(&top).parse::<usize>().unwrap();
+
+        // A page is the rows the view holds, and half of one is half of them.
+        app.on_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let paged = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(
+            paged[2].contains(&format!(" ^ {in_view} · ")),
+            "{}",
+            paged[2]
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        let half = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(
+            half[2].contains(&format!(" ^ {} · ", in_view - in_view / 2)),
+            "{}",
+            half[2]
+        );
+        app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL));
+        let back = draw(&mut app, &Palette::plain(), 100, 20);
+        assert_eq!(first(&back).parse::<usize>().unwrap(), from);
+
+        press(&mut app, "G");
+        let end = draw(&mut app, &Palette::plain(), 100, 20);
+        assert!(
+            end[2].contains(" ^ ") && !end[2].contains(" v "),
+            "{}",
+            end[2]
+        );
+        assert!(end.join("\n").contains("+line 79"), "{end:#?}");
     }
 
     #[test]
@@ -2810,6 +2976,14 @@ mod tests {
                     .trim_end_matches(['─', '━', '┐', '┓', ' '])
                     .trim()
                     .to_string();
+                // What rides at the far end of the top border counts the rows
+                // out of sight, and how many rows a run has is not composition.
+                let title = title
+                    .split(['─', '━'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 detail = title.starts_with("detail");
                 out.push(format!("panel {}", digits(&title)));
             } else if matches!(first, '└' | '┗') {
@@ -2914,18 +3088,23 @@ mod tests {
     }
 
     fn assert_composed_as_the_page(app: &mut App, grid: &str) {
-        assert_composed(app, grid, &[]);
+        assert_composed(app, grid, &[], &[]);
     }
 
     /// `allowed` are entries the page's rules draw that its sample row has
-    /// nothing to show for.
-    fn assert_composed(app: &mut App, grid: &str, allowed: &[&str]) {
+    /// nothing to show for. `superseded` are entries the page still draws
+    /// that a decision record has since replaced; each names its record where
+    /// it is passed, and goes when the page is redrawn.
+    fn assert_composed(app: &mut App, grid: &str, allowed: &[&str], superseded: &[&str]) {
         let (theirs, cols, rows) = page(grid);
         let ours: Vec<String> = outline(&draw(app, &Palette::plain(), cols, rows))
             .into_iter()
             .filter(|entry| !allowed.contains(&entry.as_str()))
             .collect();
-        let theirs = outline(&theirs);
+        let theirs: Vec<String> = outline(&theirs)
+            .into_iter()
+            .filter(|entry| !superseded.contains(&entry.as_str()))
+            .collect();
         assert_eq!(
             regions(&ours),
             regions(&theirs),
@@ -2974,7 +3153,7 @@ mod tests {
         // The page's sample row has no content to compare; a row that has
         // one ends its detail on the diff.
         let grid = include_str!("../../design/frames/drift.txt");
-        assert_composed(&mut app, grid, &["label diff"]);
+        assert_composed(&mut app, grid, &["label diff"], &[]);
     }
 
     #[test]
@@ -3002,7 +3181,12 @@ mod tests {
         );
         let mut app = App::new(session.snapshot(false).unwrap());
         press(&mut app, "gt");
-        assert_composed_as_the_page(&mut app, include_str!("../../design/frames/mappings.txt"));
+        // The page's list still ends on the row saying where the cursor is,
+        // which ADR 0020 replaced with the counts on the top border.
+        let grid = include_str!("../../design/frames/mappings.txt");
+        assert_composed(&mut app, grid, &[], &["position"]);
+        let ours = draw(&mut app, &Palette::plain(), 103, 43);
+        assert!(ours[2].ends_with(" v ┓"), "{}", ours[2]);
     }
 
     #[test]

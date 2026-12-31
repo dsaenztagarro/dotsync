@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use cli_ui::{Hint, Level, Notification, PanelFailure, SearchBox};
+use cli_ui::{Hint, Level, Move, Notification, PanelFailure, Scroll, SearchBox};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::config::Direction;
@@ -42,9 +42,10 @@ impl Tab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     List,
-    /// The body replaced by the selected row's full detail, scrolled.
+    /// The body replaced by the selected row's full detail, seen through a
+    /// window that carries no cursor.
     Describe {
-        scroll: usize,
+        scroll: Scroll,
     },
     /// The key list.
     Keys,
@@ -144,6 +145,9 @@ pub struct App {
     pub tabs: Vec<Tab>,
     pub tab: usize,
     cursors: [usize; 4],
+    /// Each view's window onto its rows, kept between frames so that moving
+    /// inside it moves the cursor and not the list (ADR 0020).
+    windows: [Scroll; 4],
     /// Rows ticked for the next apply, by the path they write.
     pub ticked: BTreeSet<String>,
     pub search: SearchBox,
@@ -177,6 +181,25 @@ pub struct App {
     asked: Option<(String, String)>,
     /// The last key was a `g` that waits for the key it prefixes.
     after_g: bool,
+}
+
+/// The distance a key moves the cursor, or the full view's window: one row,
+/// half a page, a page, or to an end. A page is the rows in view, and the
+/// ctrl chords are matched before any plain key so that none of them acts as
+/// the letter it is held with (ADR 0020).
+fn motion(key: KeyEvent) -> Option<Move> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match (key.code, ctrl) {
+        (KeyCode::Char('d'), true) => Some(Move::HalfPageDown),
+        (KeyCode::Char('u'), true) => Some(Move::HalfPageUp),
+        (KeyCode::Char('f'), true) | (KeyCode::PageDown, _) => Some(Move::PageDown),
+        (KeyCode::Char('b'), true) | (KeyCode::PageUp, _) => Some(Move::PageUp),
+        (KeyCode::Char('j'), false) | (KeyCode::Down, _) => Some(Move::Down),
+        (KeyCode::Char('k'), false) | (KeyCode::Up, _) => Some(Move::Up),
+        (KeyCode::Char('G'), false) | (KeyCode::End, _) => Some(Move::Last),
+        (KeyCode::Home, _) => Some(Move::First),
+        _ => None,
+    }
 }
 
 /// A content difference the cursor wants, to be read away from the screen.
@@ -215,6 +238,7 @@ impl App {
             tabs,
             tab: 0,
             cursors: [0; 4],
+            windows: [Scroll::new(); 4],
             ticked: BTreeSet::new(),
             search: SearchBox::default(),
             mode: Mode::List,
@@ -469,6 +493,33 @@ impl App {
             }
             None
         })
+    }
+
+    /// Stands the view's window where a frame with room for `room` of its
+    /// rows shows it, and returns the rows to draw. Only the rows and the
+    /// cursor feed it, never what the cursor's row holds (ADR 0012).
+    pub fn stand(&mut self, room: usize) -> std::ops::Range<usize> {
+        let (cursor, rows) = (self.cursor(), self.visible().len());
+        self.windows[self.current().slot()].fit(Some(cursor), rows, room)
+    }
+
+    /// The view's window as the last frame stood it.
+    pub fn window(&self) -> &Scroll {
+        &self.windows[self.current().slot()]
+    }
+
+    /// The full view's window, while the full view is open.
+    pub fn full_window(&mut self) -> Option<&mut Scroll> {
+        match &mut self.mode {
+            Mode::Describe { scroll } => Some(scroll),
+            _ => None,
+        }
+    }
+
+    /// Moves the cursor `by`: a page is the rows the last frame drew.
+    fn step(&mut self, by: Move) {
+        let to = self.window().moved(self.cursor(), by, self.visible().len());
+        self.move_cursor(to as isize);
     }
 
     fn move_cursor(&mut self, to: isize) {
@@ -768,12 +819,15 @@ impl App {
             self.mode = Mode::List;
             return effect;
         }
+        // A ctrl chord is its own key, never the letter it is held with
+        // (ADR 0020).
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.search.active {
             match key.code {
                 KeyCode::Esc => self.search.cancel(),
                 KeyCode::Enter => self.search.apply(),
                 KeyCode::Backspace => self.search.backspace(),
-                KeyCode::Char(c) => self.search.input(c),
+                KeyCode::Char(c) if !ctrl => self.search.input(c),
                 _ => {}
             }
             self.move_cursor(0);
@@ -788,8 +842,9 @@ impl App {
         // Any other key after it does nothing.
         if after_g {
             match (key.code, &self.mode) {
-                (KeyCode::Char('g'), Mode::List) => self.move_cursor(0),
-                (KeyCode::Char('g'), _) => self.scroll_to(0),
+                _ if ctrl => {}
+                (KeyCode::Char('g'), Mode::List) => self.step(Move::First),
+                (KeyCode::Char('g'), _) => self.pan(Move::First),
                 (KeyCode::Char(step @ ('t' | 'T')), _) => {
                     self.mode = Mode::List;
                     let views = self.tabs.len();
@@ -800,34 +855,36 @@ impl App {
             }
             return None;
         }
-        if key.code == KeyCode::Char('g') {
+        if key.code == KeyCode::Char('g') && !ctrl {
             self.after_g = true;
             return None;
         }
-        if let Mode::Describe { scroll } = self.mode {
-            let scroll = scroll as isize;
+        let motion = motion(key);
+        if matches!(self.mode, Mode::Describe { .. }) {
+            if let Some(by) = motion {
+                self.pan(by);
+                return None;
+            }
+            if ctrl {
+                return None;
+            }
             match key.code {
                 KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') | KeyCode::Enter => {
                     self.mode = Mode::List;
                 }
-                KeyCode::Char('j') | KeyCode::Down => self.scroll_to(scroll + 1),
-                KeyCode::Char('k') | KeyCode::Up => self.scroll_to(scroll - 1),
-                KeyCode::PageDown => self.scroll_to(scroll + 15),
                 KeyCode::Char(' ') => {
                     if self.toggle_tick() {
                         self.move_cursor(self.cursor() as isize + 1);
-                        self.scroll_to(0);
+                        self.pan(Move::First);
                     }
                 }
-                KeyCode::PageUp => self.scroll_to(scroll - 15),
-                KeyCode::Char('G') => self.scroll_to(isize::MAX),
                 KeyCode::Char('J') => {
                     self.move_cursor(self.cursor() as isize + 1);
-                    self.scroll_to(0);
+                    self.pan(Move::First);
                 }
                 KeyCode::Char('K') => {
                     self.move_cursor(self.cursor() as isize - 1);
-                    self.scroll_to(0);
+                    self.pan(Move::First);
                 }
                 KeyCode::Char('?') => self.mode = Mode::Keys,
                 _ => {}
@@ -835,6 +892,13 @@ impl App {
             return None;
         }
 
+        if let Some(by) = motion {
+            self.step(by);
+            return None;
+        }
+        if ctrl {
+            return None;
+        }
         let cursor = self.cursor() as isize;
         match key.code {
             KeyCode::Char('q') => return Some(Effect::Quit),
@@ -843,12 +907,6 @@ impl App {
                     self.search.cancel();
                 }
             }
-            KeyCode::Char('j') | KeyCode::Down => self.move_cursor(cursor + 1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_cursor(cursor - 1),
-            KeyCode::PageDown => self.move_cursor(cursor + 15),
-            KeyCode::PageUp => self.move_cursor(cursor - 15),
-            KeyCode::Char('G') | KeyCode::End => self.move_cursor(isize::MAX),
-            KeyCode::Home => self.move_cursor(0),
             KeyCode::Char('/') => self.search.open(),
             // With a query kept every visible row is a match, so the next
             // match is the next row, wrapping.
@@ -865,7 +923,9 @@ impl App {
             KeyCode::Char('f') => return Some(Effect::Refresh { fetch: true }),
             KeyCode::Enter => {
                 if !matches!(self.selected(), Selected::None) {
-                    self.mode = Mode::Describe { scroll: 0 };
+                    self.mode = Mode::Describe {
+                        scroll: Scroll::new(),
+                    };
                 }
             }
             KeyCode::Char(' ') => {
@@ -889,16 +949,17 @@ impl App {
         None
     }
 
-    fn scroll_to(&mut self, to: isize) {
+    /// Moves the full view's window `by`. Its lines are counted by the frame
+    /// that draws them, so before the first one the move is unbounded and the
+    /// frame holds it inside what it shows.
+    fn pan(&mut self, by: Move) {
         if let Mode::Describe { scroll } = &mut self.mode {
-            *scroll = to.max(0) as usize;
-        }
-    }
-
-    /// Holds a describe view's scroll inside what it shows.
-    pub fn clamp_scroll(&mut self, lines: usize, height: usize) {
-        if let Mode::Describe { scroll } = &mut self.mode {
-            *scroll = (*scroll).min(lines.saturating_sub(height));
+            let (above, below) = scroll.hidden();
+            let lines = match scroll.visible() {
+                0 => usize::MAX,
+                drawn => above + below + drawn,
+            };
+            scroll.pan(by, lines);
         }
     }
 
@@ -1096,6 +1157,11 @@ pub(crate) mod tests {
             last = app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         last
+    }
+
+    /// A key held with ctrl, or one that is no character.
+    pub(crate) fn chord(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Option<Effect> {
+        app.on_key(KeyEvent::new(code, modifiers))
     }
 
     /// Reads the content difference the cursor wants, as the terminal loop's
@@ -1309,7 +1375,12 @@ pub(crate) mod tests {
         let (_, mut app) = world.app("push");
 
         press(&mut app, "\n");
-        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert_eq!(
+            app.mode,
+            Mode::Describe {
+                scroll: Scroll::new()
+            }
+        );
         settle(&mut app);
         let (diff, title) = app.diff().unwrap();
         let diff = diff.unwrap();
@@ -1366,7 +1437,12 @@ pub(crate) mod tests {
         }
         let (_, mut app) = world.app("push");
         press(&mut app, "\n ");
-        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert_eq!(
+            app.mode,
+            Mode::Describe {
+                scroll: Scroll::new()
+            }
+        );
         assert_eq!(app.cursor(), 1);
         assert_eq!(app.ticked.len(), 1);
         press(&mut app, "K ");
@@ -1383,7 +1459,12 @@ pub(crate) mod tests {
         let (_, mut app) = world.app("push");
         press(&mut app, "gt\n ");
         assert_eq!(app.current(), Tab::Mappings);
-        assert_eq!(app.mode, Mode::Describe { scroll: 0 });
+        assert_eq!(
+            app.mode,
+            Mode::Describe {
+                scroll: Scroll::new()
+            }
+        );
         assert!(app.ticked.is_empty());
     }
 
@@ -1542,6 +1623,59 @@ pub(crate) mod tests {
             };
             assert!(whole.chars().count() <= 36, "{whole}");
         }
+    }
+
+    #[test]
+    fn a_ctrl_chord_never_acts_as_the_letter_it_is_held_with() {
+        let world = World::new();
+        for at in 0..30 {
+            world.write(&format!("local/file{at:02}"), "x");
+        }
+        let (_, mut app) = world.app("push");
+        let ctrl = |app: &mut App, c: char| chord(app, KeyCode::Char(c), KeyModifiers::CONTROL);
+
+        // ctrl+d and ctrl+f move; the detail panel stays and nothing is fetched.
+        assert_eq!(ctrl(&mut app, 'd'), None);
+        assert!(app.preview);
+        assert_eq!(ctrl(&mut app, 'f'), None);
+        assert!(app.cursor() > 0);
+        // A chord with no meaning of its own does nothing: no quit, no
+        // re-read, no tick, no apply waiting for its answer, no pending `g`.
+        for c in ['q', 'R', 'a', ' ', 'g', '?', '/'] {
+            assert_eq!(ctrl(&mut app, c), None, "ctrl+{c}");
+        }
+        assert_eq!(app.mode, Mode::List);
+        assert!(app.ticked.is_empty());
+        assert!(!app.going_to());
+        assert!(!app.search.active);
+
+        // The plain letters keep their meanings.
+        press(&mut app, "d");
+        assert!(!app.preview);
+        assert_eq!(press(&mut app, "f"), Some(Effect::Refresh { fetch: true }));
+
+        // In the filter a chord types nothing.
+        press(&mut app, "/");
+        ctrl(&mut app, 'd');
+        assert!(app.search.query.is_empty());
+    }
+
+    #[test]
+    fn before_any_frame_a_page_is_one_row_and_the_ends_are_the_ends() {
+        let world = World::new();
+        for at in 0..30 {
+            world.write(&format!("local/file{at:02}"), "x");
+        }
+        let (_, mut app) = world.app("push");
+
+        chord(&mut app, KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!(app.cursor(), 1);
+        chord(&mut app, KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(app.cursor(), 29);
+        chord(&mut app, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(app.cursor(), 28);
+        chord(&mut app, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(app.cursor(), 0);
     }
 
     #[test]

@@ -39,10 +39,12 @@ On a narrow terminal the row drops its counts, then shortens the other views to 
 - **Mappings** shows each mapping by scope: the root both sides live under is a column (`config` is `$XDG_CONFIG_HOME` and `$XDG_CONFIG_HOME_MIRROR`), and a destination is drawn only when it is not the same path again.
 - **Config** shows the resolved options, each variable with its value and where that came from, the mirror's git repositories, and the hooks a run would fire.
 
+A list longer than its panel scrolls as one window. The panel's top border counts the rows out of sight, above and below (`↑ 12 · 48 ↓`), and says nothing when every row fits. The rows stay where they are while the cursor moves among them, and move only to keep two rows in view beyond it. `ctrl+d` and `ctrl+u` move half the rows in view, `ctrl+f` and `ctrl+b`, or `pgdn` and `pgup`, all of them.
+
 ## 2. Read a file's change
 
 The detail panel follows the cursor: the path, its kind or lean, the mapping, and for a file the unified diff.
-`d` hides and shows it; `enter` gives it the whole screen, scrollable, and `esc` returns.
+`d` hides and shows it; `enter` gives it the whole screen, scrolled with the same keys and counted on its top border the same way, and `esc` returns.
 There `space` ticks the file and opens the next one, `J` and `K` step between files, `g t` and `g T` leave for the next or previous view, and the title shows whether the file is ticked.
 
 ## 3. Apply
@@ -62,7 +64,8 @@ When a write or a hook fails, the screen holds every failure with its cause unti
 | Key | Action |
 | --- | --- |
 | `j` / `k`, arrows | move |
-| `pgup` / `pgdn` | move a page |
+| `ctrl+d` / `ctrl+u` | move half a page |
+| `ctrl+f` / `ctrl+b`, `pgdn` / `pgup` | move a page: the rows in view |
 | `g g` / `G`, `home` / `end` | first / last row |
 | `g` | wait for the second key; `esc` cancels |
 | `g t` / `g T` | next / previous view, wrapping; from the full screen too |
