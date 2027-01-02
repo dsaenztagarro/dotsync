@@ -640,11 +640,12 @@ fn change_row(
     query: &str,
     palette: &Palette,
 ) -> Line<'static> {
+    let check = tick(ticked, palette);
     let mark = change_mark(row.change.kind, palette);
     let tag = if row.orphan { " (orphan)" } else { "" };
-    let lead = 4 + mark.width() + 1;
+    let lead = check.width() + 1 + mark.width() + 1;
     let room = max.saturating_sub(lead + tag.len());
-    let mut spans = vec![tick(ticked, palette), Span::raw(" "), mark, Span::raw(" ")];
+    let mut spans = vec![check, Span::raw(" "), mark, Span::raw(" ")];
     spans.extend(path_spans(
         &row.change.display,
         room,
@@ -665,11 +666,12 @@ fn drift_row(
     query: &str,
     palette: &Palette,
 ) -> Line<'static> {
-    let lead = 4 + 8 + 1;
+    let check = tick(ticked, palette);
+    let lead = check.width() + 1 + 8 + 1;
     let room = max.saturating_sub(lead);
     let path_width = width(&row.display).min(room);
     let mut spans = vec![
-        tick(ticked, palette),
+        check,
         Span::raw(" "),
         lean_word(row.lean, palette),
         Span::raw(" "),
@@ -2031,6 +2033,39 @@ mod tests {
         );
         press(&mut app, " ");
         assert!(screen(&mut app, 100, 20).contains("[x] + $ROOT/mirror/zshrc"));
+    }
+
+    #[test]
+    fn a_row_draws_its_tick_bare_where_the_mark_is_a_box_and_its_path_takes_the_cells() {
+        let (_world, mut app) = pending_push();
+        for form in [GlyphForm::Nerd, GlyphForm::Unicode] {
+            let boxed = Palette::new(Depth::Plain, form, &Table::new());
+            let off = tokens::GLYPH_CHECK_OFF.drawn(form);
+            let lines = draw(&mut app, &boxed, 100, 20);
+            let row = lines
+                .iter()
+                .find(|line| line.contains("$ROOT/mirror/zshrc"))
+                .expect("the row is drawn");
+            assert!(row.contains(&format!("▌ {off} ")), "{row}");
+            assert!(!row.contains('[') && !row.contains(']'), "{row}");
+
+            // The row is two cells shorter than its bracketed form, and at
+            // its own width nothing of the path is cut.
+            let first = &app.snapshot.changes.as_ref().unwrap()[0];
+            let whole = change_row(first, false, 400, "", &boxed).width();
+            let bracketed = change_row(first, false, 400, "", &Palette::plain()).width();
+            assert_eq!(bracketed - whole, 2);
+            let fitted = change_row(first, false, whole, "", &boxed).to_string();
+            assert!(!fitted.contains('…'), "{fitted}");
+
+            press(&mut app, "\n");
+            let title = &draw(&mut app, &boxed, 100, 20)[2];
+            assert!(
+                title.contains(&format!(" {off} 1 of 2 · esc back ")),
+                "{title}"
+            );
+            press(&mut app, "\x1b");
+        }
     }
 
     #[test]

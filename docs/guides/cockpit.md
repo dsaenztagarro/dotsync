@@ -49,7 +49,7 @@ There `space` ticks the file and opens the next one, `J` and `K` step between fi
 
 ## 3. Apply
 
-1. Tick rows with `space`: `[-]` becomes `[x]`.
+1. Tick rows with `space`: the empty box becomes a checked one, and in plain characters `[-]` becomes `[x]`.
 2. `a` applies the ticked rows, or the row under the cursor when none is ticked; `A` applies every row.
 3. The confirmation says how many files go each way and how many are left alone; only `y` proceeds.
 

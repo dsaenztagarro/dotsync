@@ -48,6 +48,8 @@ Versioning continues the line of the original Ruby gem (now [`dotsync-ruby`](htt
 
 ### Fixed
 
+- **A tick is its check mark alone.** In the Nerd Fonts and Unicode forms the mark is already a box, and every row drew it inside brackets, a box within a box. It is now drawn alone, in the list and in the full view's title, and a row's path takes the two cells. Plain characters keep `[x]` and `[-]`, where the brackets are the box.
+
 - **A ribbon's two arrows match.** In the tab row and the footer the arrow a ribbon opens with was a different size from the one it closes with, and its edges were soft: a terminal draws the closing arrow itself, to the exact pixels of the cell, and took the opening one from the font. Both ends are now that one arrow, and the opening one is drawn cut out of the ribbon's fill, as Zellij draws its ribbons. The Unicode and ASCII forms are unchanged.
 
 - **A backup holds each file at its real path,** the folders above it spelled without links. Two mappings whose paths ended in the same name shared one folder, and the second overwrote the first. A backup now holds only the files and symlinks the pull overwrites or removes, a symlink as a symlink, and a pull that only adds files makes none. Nothing is written through a link the backup holds, and each pull has a folder of its own. A file that cannot be saved is left as it was and reported ([ADR 0015](docs/architecture/decisions/0015-a-run-applies-its-rows-and-nothing-else-writes.md)).

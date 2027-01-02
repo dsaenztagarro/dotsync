@@ -2,7 +2,7 @@
 //! that more than one view draws. Each takes plain values and the palette,
 //! never a screen's state, and each is listed in [`super::INVENTORY`].
 
-use cli_ui::Styles;
+use cli_ui::{GlyphForm, Styles};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -256,22 +256,27 @@ pub fn lean_word(lean: Lean, palette: &Palette) -> Span<'static> {
     Span::styled(format!("{:<8}", lean.word()), palette.lean(lean))
 }
 
-/// Whether a row is ticked for the next apply: the check decision in one
-/// cell, inside the brackets that keep both states the same width.
+/// Whether a row is ticked for the next apply: the check decision, alone
+/// where it is itself a box, in the icon-font and Unicode forms. The ASCII
+/// form's decision is a letter, so there the brackets draw the box. The two
+/// states are one width in each form.
 pub fn tick(ticked: bool, palette: &Palette) -> Span<'static> {
     let (glyph, style) = if ticked {
         (tokens::GLYPH_CHECK_ON, palette.emphasis())
     } else {
         (tokens::GLYPH_CHECK_OFF, palette.muted())
     };
-    Span::styled(format!("[{}]", palette.glyph(glyph)), style)
+    let mark = palette.glyph(glyph);
+    match palette.glyph_form() {
+        GlyphForm::Ascii => Span::styled(format!("[{mark}]"), style),
+        GlyphForm::Nerd | GlyphForm::Unicode => Span::styled(mark, style),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::{Depth, INVENTORY};
-    use cli_ui::GlyphForm;
     use ratatui::style::Color;
     use toml::Table;
 
@@ -465,20 +470,23 @@ mod tests {
     }
 
     #[test]
-    fn tick_is_its_check_decision_in_brackets_and_one_width_in_every_glyph_form() {
+    fn tick_is_its_check_decision_alone_where_that_is_a_box_and_bracketed_in_ascii() {
         for form in GlyphForm::ALL {
             let palette = Palette::new(Depth::Plain, form, &Table::new());
             let (on, off) = (tick(true, &palette), tick(false, &palette));
-            assert_eq!(
-                on.content,
-                format!("[{}]", tokens::GLYPH_CHECK_ON.drawn(form))
+            let (mark_on, mark_off) = (
+                tokens::GLYPH_CHECK_ON.drawn(form),
+                tokens::GLYPH_CHECK_OFF.drawn(form),
             );
-            assert_eq!(
-                off.content,
-                format!("[{}]", tokens::GLYPH_CHECK_OFF.drawn(form))
-            );
+            if form == GlyphForm::Ascii {
+                assert_eq!(on.content, format!("[{mark_on}]"));
+                assert_eq!(off.content, format!("[{mark_off}]"));
+            } else {
+                assert_eq!((&*on.content, &*off.content), (mark_on, mark_off));
+                assert_eq!(width(&on.content), 1);
+            }
             assert_ne!(on.content, off.content);
-            assert_eq!((width(&on.content), width(&off.content)), (3, 3));
+            assert_eq!(width(&on.content), width(&off.content));
         }
         assert_eq!(tick(true, &Palette::plain()).content, "[x]");
         assert_eq!(tick(false, &Palette::plain()).content, "[-]");
